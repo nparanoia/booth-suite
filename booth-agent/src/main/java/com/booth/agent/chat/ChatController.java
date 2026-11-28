@@ -62,42 +62,52 @@ public class ChatController {
                              @Valid @RequestBody ChatRequest request) {
         String token = Tokens.bearer(authorization);
         UserRateLimiter.Lease lease = rateLimiter.acquire(token);
-        String conversationId = request.conversationId() == null || request.conversationId().isBlank()
-                ? java.util.UUID.randomUUID().toString().replace("-", "")
-                : request.conversationId();
-        ChatRequest fixed = new ChatRequest(request.message(), conversationId,
-                request.contextOrderSn(), request.contextHint());
-        ChatRun run = runs.start(token, conversationId);
-        SseEmitter emitter = new SseEmitter(120_000L);
-        emitter.onTimeout(() -> {
-            run.cancel();
-            lease.close();
-        });
-        emitter.onError(error -> {
-            run.cancel();
-            lease.close();
-        });
-        chatStreamExecutor.execute(() -> {
-            SseChatListener listener = new SseChatListener(emitter, run);
-            try {
-                listener.started();
-                ChatResponse response = chatOrchestrator.chat("Bearer " + token, fixed, run, listener);
-                if (!run.cancelled()) {
-                    listener.done(response);
-                }
-                completeQuietly(emitter);
-            } catch (ApiException exception) {
-                listener.failed(exception.getMessage());
-                completeQuietly(emitter);
-            } catch (Exception exception) {
-                listener.failed("系统繁忙");
-                completeQuietly(emitter);
-            } finally {
-                runs.finish(run.id());
+        ChatRun run = null;
+        try {
+            String conversationId = request.conversationId() == null || request.conversationId().isBlank()
+                    ? java.util.UUID.randomUUID().toString().replace("-", "")
+                    : request.conversationId();
+            ChatRequest fixed = new ChatRequest(request.message(), conversationId,
+                    request.contextOrderSn(), request.contextHint());
+            run = runs.start(token, conversationId);
+            ChatRun activeRun = run;
+            SseEmitter emitter = new SseEmitter(120_000L);
+            emitter.onTimeout(() -> {
+                activeRun.cancel();
                 lease.close();
+            });
+            emitter.onError(error -> {
+                activeRun.cancel();
+                lease.close();
+            });
+            chatStreamExecutor.execute(() -> {
+                SseChatListener listener = new SseChatListener(emitter, activeRun);
+                try {
+                    listener.started();
+                    ChatResponse response = chatOrchestrator.chat("Bearer " + token, fixed, activeRun, listener);
+                    if (!activeRun.cancelled()) {
+                        listener.done(response);
+                    }
+                    completeQuietly(emitter);
+                } catch (ApiException exception) {
+                    listener.failed(exception.getMessage());
+                    completeQuietly(emitter);
+                } catch (Exception exception) {
+                    listener.failed("系统繁忙");
+                    completeQuietly(emitter);
+                } finally {
+                    runs.finish(activeRun.id());
+                    lease.close();
+                }
+            });
+            return emitter;
+        } catch (RuntimeException exception) {
+            if (run != null) {
+                runs.finish(run.id());
             }
-        });
-        return emitter;
+            lease.close();
+            throw exception;
+        }
     }
 
     @Operation(summary = "取消进行中的流式对话", description = "停止后续生成；已直写成功的商城操作不会回滚")

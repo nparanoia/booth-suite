@@ -21,9 +21,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -113,6 +116,28 @@ class LocalMessageServiceTest {
         verify(mapper, never()).selectById(2L);
         assertEquals(1.0, meterRegistry.counter("booth.local.message.retries").count());
         assertEquals(1.0, meterRegistry.counter("booth.local.message.exhausted").count());
+    }
+
+    @Test
+    void inflightConfirmFutureCompletesOnConfirmAndRouteFailure() {
+        CompletableFuture<LocalMessageStatus> confirmFuture = service.registerConfirm("m-ok");
+        when(mapper.update(isNull(), any())).thenReturn(1);
+        service.markConfirmed("m-ok");
+        assertEquals(LocalMessageStatus.CONFIRMED, confirmFuture.getNow(null));
+
+        CompletableFuture<LocalMessageStatus> routeFuture = service.registerConfirm("m-fail");
+        service.markUnroutable("m-fail", "NO_ROUTE");
+        assertEquals(LocalMessageStatus.ROUTE_FAILED, routeFuture.getNow(null));
+
+        // 已经 ROUTE_FAILED 时即便晚到的 confirm 更新返回 0，也不能覆盖成 CONFIRMED
+        when(mapper.update(isNull(), any())).thenReturn(0);
+        CompletableFuture<LocalMessageStatus> unflipped = service.registerConfirm("m-late");
+        service.markConfirmed("m-late");
+        assertFalse(unflipped.isDone());
+        service.unregisterConfirm("m-late", unflipped);
+        service.markUnroutable("m-late", "NO_ROUTE");
+        assertFalse(unflipped.isDone());
+        assertTrue(true);
     }
 
     private static LocalMessage pending(long id, String messageId, int retryCount) {

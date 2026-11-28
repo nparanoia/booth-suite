@@ -17,6 +17,7 @@ public class TradeMetrics {
     private final Counter localMessageExhausted;
     private final Counter reconcileDiffs;
     private final Counter payAfterClose;
+    private final Counter refundCompleted;
 
     public TradeMetrics(MeterRegistry registry) {
         this.ordersPlaced = counter(registry, "booth.order.placed", "提交订单成功的次数");
@@ -29,6 +30,7 @@ public class TradeMetrics {
         this.localMessageExhausted = counter(registry, "booth.local.message.exhausted", "本地消息超过重试上限的次数");
         this.reconcileDiffs = counter(registry, "booth.reconcile.diffs", "对账发现差异的次数");
         this.payAfterClose = counter(registry, "booth.pay.after.close", "订单关闭后仍收到付款的次数");
+        this.refundCompleted = counter(registry, "booth.pay.refunded", "原路退款成功的次数");
     }
 
     public void orderPlaced() {
@@ -57,6 +59,10 @@ public class TradeMetrics {
 
     public void payAfterClose() {
         payAfterClose.increment();
+    }
+
+    public void refundCompleted() {
+        refundCompleted.increment();
     }
 
     private static Counter counter(MeterRegistry registry, String name, String description) {

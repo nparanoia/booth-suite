@@ -64,8 +64,8 @@ public class KnowledgeService {
             merged.put(key(row), candidate(question, row, row.cosine()));
         }
         for (String phrase : KnowledgeRank.phrases(question)) {
-            for (KnowledgeStore.Row row : store.containing(phrase)) {
-                merged.merge(key(row), candidate(question, row, cosineOf(question, row)),
+            for (KnowledgeStore.Row row : store.containing(phrase, vector)) {
+                merged.merge(key(row), candidate(question, row, row.cosine()),
                         (left, right) -> left.cosine() >= right.cosine() ? left : right);
             }
         }
@@ -112,26 +112,6 @@ public class KnowledgeService {
                     chunk.source(), chunk.heading(), chunk.content(), 0, NgramEmbedder.literal(vector)));
         }
         return rows;
-    }
-
-    private double cosineOf(String question, KnowledgeStore.Row row) {
-        return cosine(embedder.embed(question), embedder.embed(row.heading() + "\n" + row.content()));
-    }
-
-    private static double cosine(float[] left, float[] right) {
-        double dot = 0;
-        double leftNorm = 0;
-        double rightNorm = 0;
-        int n = Math.min(left.length, right.length);
-        for (int i = 0; i < n; i++) {
-            dot += left[i] * right[i];
-            leftNorm += left[i] * left[i];
-            rightNorm += right[i] * right[i];
-        }
-        if (leftNorm == 0 || rightNorm == 0) {
-            return 0;
-        }
-        return dot / Math.sqrt(leftNorm * rightNorm);
     }
 
     private static KnowledgeRank.Candidate candidate(String question, KnowledgeStore.Row row, double cosine) {

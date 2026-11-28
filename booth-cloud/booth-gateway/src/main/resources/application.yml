@@ -88,3 +88,8 @@ knife4j:
         service-name: booth-search
         url: /search/v3/api-docs
         context-path: /search
+
+booth:
+  seckill:
+    gateway-qps: ${SECKILL_GATEWAY_QPS:25}
+    gateway-interval-sec: ${SECKILL_GATEWAY_INTERVAL_SEC:1}

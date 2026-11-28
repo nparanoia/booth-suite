@@ -7,10 +7,12 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class RedisUserRateLimiter implements UserRateLimiter {
 
     private static final DefaultRedisScript<Long> SCRIPT = new DefaultRedisScript<>();
+    private static final DefaultRedisScript<Long> RELEASE_SCRIPT = new DefaultRedisScript<>();
 
     static {
         SCRIPT.setResultType(Long.class);
@@ -39,6 +41,17 @@ public class RedisUserRateLimiter implements UserRateLimiter {
                         redis.call('ZADD', windowKey, now, member .. ':' .. now .. ':' .. math.random(1000000))
                         redis.call('EXPIRE', windowKey, 120)
                         return 1
+                        """
+        );
+        RELEASE_SCRIPT.setResultType(Long.class);
+        RELEASE_SCRIPT.setScriptText(
+                """
+                        local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+                        if current <= 1 then
+                          redis.call('DEL', KEYS[1])
+                          return 0
+                        end
+                        return redis.call('DECR', KEYS[1])
                         """
         );
     }
@@ -73,6 +86,11 @@ public class RedisUserRateLimiter implements UserRateLimiter {
         if (result == -2L) {
             throw new ApiException(429, 42902, "同一账号并发对话过多，请稍后再试");
         }
-        return () -> redis.opsForValue().decrement(inflightKey);
+        AtomicBoolean released = new AtomicBoolean(false);
+        return () -> {
+            if (released.compareAndSet(false, true)) {
+                redis.execute(RELEASE_SCRIPT, List.of(inflightKey));
+            }
+        };
     }
 }

@@ -23,6 +23,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 和业务数据放在同一个事务里写消息。事务提交后再投递；没收到 Confirm 的由定时任务重投。
@@ -37,6 +39,7 @@ public class LocalMessageService {
     private final ObjectMapper objectMapper;
     private final RabbitTemplate rabbitTemplate;
     private final TradeMetrics tradeMetrics;
+    private final ConcurrentHashMap<String, CompletableFuture<LocalMessageStatus>> inflightConfirms = new ConcurrentHashMap<>();
 
     public LocalMessageService(LocalMessageMapper localMessageMapper, ObjectMapper objectMapper,
                                @Lazy RabbitTemplate rabbitTemplate, TradeMetrics tradeMetrics) {
@@ -46,10 +49,33 @@ public class LocalMessageService {
         this.tradeMetrics = tradeMetrics;
     }
 
+    public CompletableFuture<LocalMessageStatus> registerConfirm(String messageId) {
+        CompletableFuture<LocalMessageStatus> future = new CompletableFuture<>();
+        inflightConfirms.put(messageId, future);
+        return future;
+    }
+
+    public void unregisterConfirm(String messageId, CompletableFuture<LocalMessageStatus> future) {
+        if (messageId != null && future != null) {
+            inflightConfirms.remove(messageId, future);
+        }
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public String save(String bizType, String bizKey, String exchange, String routingKey, Object payload, long delayMs) {
+        return persistAndSchedule(IdWorker.getIdStr(), bizType, bizKey, exchange, routingKey, payload, delayMs);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public String saveWithId(String messageId, String bizType, String bizKey, String exchange, String routingKey,
+                             Object payload, long delayMs) {
+        return persistAndSchedule(messageId, bizType, bizKey, exchange, routingKey, payload, delayMs);
+    }
+
+    private String persistAndSchedule(String messageId, String bizType, String bizKey, String exchange,
+                                      String routingKey, Object payload, long delayMs) {
         LocalMessage message = new LocalMessage();
-        message.setMessageId(IdWorker.getIdStr());
+        message.setMessageId(messageId);
         message.setBizType(bizType);
         message.setBizKey(bizKey);
         message.setExchange(exchange);
@@ -83,10 +109,16 @@ public class LocalMessageService {
         if (messageId == null) {
             return;
         }
-        localMessageMapper.update(null, Wrappers.<LocalMessage>lambdaUpdate()
+        int updated = localMessageMapper.update(null, Wrappers.<LocalMessage>lambdaUpdate()
                 .set(LocalMessage::getStatus, LocalMessageStatus.CONFIRMED)
                 .eq(LocalMessage::getMessageId, messageId)
                 .eq(LocalMessage::getStatus, LocalMessageStatus.PENDING));
+        if (updated == 1) {
+            CompletableFuture<LocalMessageStatus> waiter = inflightConfirms.remove(messageId);
+            if (waiter != null) {
+                waiter.complete(LocalMessageStatus.CONFIRMED);
+            }
+        }
     }
 
     /** 确认回调只能从待确认改成已确认，不能把无法路由改回去。return 则相反，已确认也要改成无法路由。 */
@@ -105,6 +137,10 @@ public class LocalMessageService {
                 .in(LocalMessage::getStatus, LocalMessageStatus.PENDING, LocalMessageStatus.CONFIRMED));
         if (updated == 1) {
             log.error("消息无法路由，messageId={}，原因={}", messageId, error);
+        }
+        CompletableFuture<LocalMessageStatus> waiter = inflightConfirms.remove(messageId);
+        if (waiter != null) {
+            waiter.complete(LocalMessageStatus.ROUTE_FAILED);
         }
     }
 

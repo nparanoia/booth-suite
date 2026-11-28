@@ -6,11 +6,15 @@ import com.alipay.api.DefaultAlipayClient;
 import com.alipay.api.internal.util.AlipaySignature;
 import com.alipay.api.request.AlipayTradePagePayRequest;
 import com.alipay.api.request.AlipayTradeQueryRequest;
+import com.alipay.api.request.AlipayTradeRefundRequest;
 import com.alipay.api.response.AlipayTradeQueryResponse;
+import com.alipay.api.response.AlipayTradeRefundResponse;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.booth.common.core.exception.BizException;
 import com.booth.trade.config.PayProperties;
 import com.booth.trade.entity.TradeOrder;
+import com.booth.trade.error.TradeErrorCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
@@ -81,6 +85,28 @@ public class AlipayGateway implements PaymentGateway {
         } catch (AlipayApiException e) {
             log.warn("查询支付宝订单失败，orderSn={}", orderSn, e);
             return Optional.empty();
+        }
+    }
+
+    @Override
+    public String refund(String orderSn, String outRequestNo, BigDecimal amount, String reason) {
+        AlipayTradeRefundRequest request = new AlipayTradeRefundRequest();
+        request.setBizContent(json(Map.of(
+                "out_trade_no", orderSn,
+                "out_request_no", outRequestNo,
+                "refund_amount", amount.setScale(2, RoundingMode.HALF_UP).toPlainString(),
+                "refund_reason", reason == null ? "原路退款" : reason)));
+        try {
+            AlipayTradeRefundResponse response = client.execute(request);
+            if (response == null || !response.isSuccess()) {
+                String msg = response == null ? "空响应" : response.getSubMsg();
+                log.warn("支付宝退款失败，orderSn={}，outRequestNo={}，msg={}", orderSn, outRequestNo, msg);
+                throw new BizException(TradeErrorCode.PAY_REFUND_FAILED);
+            }
+            return response.getTradeNo() != null ? response.getTradeNo() : outRequestNo;
+        } catch (AlipayApiException e) {
+            log.warn("调用支付宝退款异常，orderSn={}，outRequestNo={}", orderSn, outRequestNo, e);
+            throw new BizException(TradeErrorCode.PAY_REFUND_FAILED);
         }
     }
 

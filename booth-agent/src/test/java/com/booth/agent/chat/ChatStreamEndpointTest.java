@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -15,7 +16,12 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
@@ -97,5 +103,25 @@ class ChatStreamEndpointTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.debug.discarded").value(true));
+    }
+
+    @Test
+    void streamReleasesLeaseAndRunWhenExecutorRejects() {
+        AtomicInteger closed = new AtomicInteger();
+        RunRegistry localRuns = new RunRegistry();
+        Executor rejectingExecutor = task -> {
+            throw new TaskRejectedException("queue full");
+        };
+        ChatController controller = new ChatController(
+                chatOrchestrator,
+                localRuns,
+                traceService,
+                rejectingExecutor,
+                token -> closed::incrementAndGet);
+
+        assertThrows(TaskRejectedException.class, () ->
+                controller.stream("Bearer member-reject", new ChatRequest("查订单", "conv-reject")));
+        assertEquals(1, closed.get());
+        assertFalse(localRuns.cancel("member-reject", "non-existent"));
     }
 }

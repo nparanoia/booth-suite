@@ -7,6 +7,7 @@ import com.alibaba.csp.sentinel.adapter.gateway.sc.callback.GatewayCallbackManag
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.context.annotation.Bean;
@@ -32,6 +33,12 @@ public class SeckillGatewayLimitConfig {
     private final Counter requests;
     private final Counter limited;
 
+    @Value("${booth.seckill.gateway-qps:25}")
+    private double gatewayQps = 25;
+
+    @Value("${booth.seckill.gateway-interval-sec:1}")
+    private int intervalSec = 1;
+
     public SeckillGatewayLimitConfig(MeterRegistry registry) {
         this.requests = Counter.builder("booth.seckill.requests")
                 .description("经过网关的秒杀提交次数")
@@ -46,8 +53,8 @@ public class SeckillGatewayLimitConfig {
     public void load() {
         GatewayFlowRule rule = new GatewayFlowRule("booth-trade-seckill-buy");
         rule.setResourceMode(SentinelGatewayConstants.RESOURCE_MODE_ROUTE_ID);
-        rule.setCount(25);
-        rule.setIntervalSec(1);
+        rule.setCount(gatewayQps);
+        rule.setIntervalSec(intervalSec);
         GatewayRuleManager.loadRules(Set.of(rule));
         GatewayCallbackManager.setBlockHandler((exchange, ex) -> {
             if (isBuy(exchange)) {

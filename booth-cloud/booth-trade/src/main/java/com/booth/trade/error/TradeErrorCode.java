@@ -23,6 +23,8 @@ public enum TradeErrorCode implements ErrorCode {
     PAY_SIGN_INVALID(30301, "支付通知验签失败"),
     PAY_AMOUNT_MISMATCH(30302, "支付金额与订单不一致"),
     PAY_CHANNEL_DISABLED(30303, "未配置支付渠道"),
+    PAY_REFUND_FAILED(30304, "退款失败"),
+    PAY_REFUND_INVALID(30305, "当前支付状态不支持退款"),
 
     COUPON_NOT_FOUND(30401, "优惠券不存在"),
     COUPON_UNAVAILABLE(30402, "优惠券不可用"),

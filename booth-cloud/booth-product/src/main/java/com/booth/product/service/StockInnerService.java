@@ -14,13 +14,18 @@ import com.booth.product.error.ProductErrorCode;
 import com.booth.product.mapper.ProductMapper;
 import com.booth.product.mapper.SkuMapper;
 import com.booth.product.mapper.StockLockRecordMapper;
+import com.booth.product.support.AfterCommit;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -37,9 +42,14 @@ public class StockInnerService {
     private final SkuMapper skuMapper;
     private final ProductMapper productMapper;
     private final StockLockRecordMapper lockRecordMapper;
+    private final TransactionTemplate transactionTemplate;
+    private final ProductViewCache viewCache;
 
-    @Transactional(rollbackFor = Exception.class)
     public void lock(StockLockRequest request) {
+        runOnceMoreOnDuplicate(() -> transactionTemplate.executeWithoutResult(status -> doLock(request)));
+    }
+
+    private void doLock(StockLockRequest request) {
         Map<Long, Integer> wanted = merge(request.items());
         List<StockLockRecord> existing = listByOrder(request.orderSn());
         if (!existing.isEmpty()) {
@@ -60,6 +70,7 @@ public class StockInnerService {
         Map<Long, Product> products = skus.isEmpty() ? Map.of()
                 : productMapper.selectByIds(skus.values().stream().map(Sku::getProductId).distinct().toList()).stream()
                 .collect(Collectors.toMap(Product::getId, Function.identity()));
+        Set<Long> productIds = new HashSet<>();
         for (Map.Entry<Long, Integer> entry : wanted.entrySet()) {
             Sku sku = skus.get(entry.getKey());
             Product product = sku == null ? null : products.get(sku.getProductId());
@@ -74,7 +85,9 @@ public class StockInnerService {
             if (updated == 0) {
                 throw new BizException(ProductErrorCode.STOCK_NOT_ENOUGH, "库存不足，skuId=" + entry.getKey());
             }
+            productIds.add(sku.getProductId());
         }
+        evictStocksAfterCommit(productIds);
     }
 
     /**
@@ -87,6 +100,7 @@ public class StockInnerService {
             log.warn("扣减库存时没有锁定记录，orderSn={}", orderSn);
             return;
         }
+        Set<Long> productIds = new HashSet<>();
         for (StockLockRecord record : records) {
             if (record.getStatus() != StockLockStatus.LOCKED) {
                 continue;
@@ -102,17 +116,24 @@ public class StockInnerService {
                     .ge(Sku::getLockStock, quantity));
             BizException.throwIf(updated == 0, ProductErrorCode.STOCK_LOCK_CONFLICT);
             Sku sku = skuMapper.selectById(record.getSkuId());
-            productMapper.update(null, Wrappers.<Product>lambdaUpdate()
-                    .setSql("sale = sale + " + quantity)
-                    .eq(Product::getId, sku.getProductId()));
+            if (sku != null) {
+                productMapper.update(null, Wrappers.<Product>lambdaUpdate()
+                        .setSql("sale = sale + " + quantity)
+                        .eq(Product::getId, sku.getProductId()));
+                productIds.add(sku.getProductId());
+            }
         }
+        evictStocksAfterCommit(productIds);
     }
 
     /**
      * 没有锁定记录时，按请求写入 RELEASED 占位。晚到的 lock 会撞上唯一键，从而拒绝悬挂的锁定。
      */
-    @Transactional(rollbackFor = Exception.class)
     public void release(StockReleaseRequest request) {
+        runOnceMoreOnDuplicate(() -> transactionTemplate.executeWithoutResult(status -> doRelease(request)));
+    }
+
+    private void doRelease(StockReleaseRequest request) {
         List<StockLockRecord> records = listByOrder(request.orderSn());
         if (records.isEmpty()) {
             Map<Long, Integer> wanted = merge(request.items());
@@ -121,6 +142,7 @@ public class StockInnerService {
             }
             return;
         }
+        Set<Long> releasedSkuIds = new HashSet<>();
         for (StockLockRecord record : records) {
             if (record.getStatus() != StockLockStatus.LOCKED) {
                 continue;
@@ -135,7 +157,33 @@ public class StockInnerService {
                     .eq(Sku::getId, record.getSkuId())
                     .ge(Sku::getLockStock, quantity));
             BizException.throwIf(updated == 0, ProductErrorCode.STOCK_LOCK_CONFLICT);
+            releasedSkuIds.add(record.getSkuId());
         }
+        if (!releasedSkuIds.isEmpty()) {
+            Set<Long> productIds = skuMapper.selectByIds(releasedSkuIds).stream()
+                    .map(Sku::getProductId)
+                    .collect(Collectors.toSet());
+            evictStocksAfterCommit(productIds);
+        }
+    }
+
+    /**
+     * 并发请求同时插入流水时可能触发 (order_sn, sku_id) 唯一键冲突。
+     * 第一个事务回滚后再开新事务重查一次，即可直接进入幂等或关闭拒绝分支。
+     */
+    private static void runOnceMoreOnDuplicate(Runnable action) {
+        try {
+            action.run();
+        } catch (DuplicateKeyException e) {
+            action.run();
+        }
+    }
+
+    private void evictStocksAfterCommit(Set<Long> productIds) {
+        if (productIds.isEmpty()) {
+            return;
+        }
+        AfterCommit.run(() -> productIds.forEach(viewCache::evictStock));
     }
 
     private void insert(String orderSn, Long skuId, int quantity, StockLockStatus status) {

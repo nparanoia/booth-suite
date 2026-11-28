@@ -19,9 +19,11 @@ public class PaymentRecord extends BaseEntity {
     private String orderSn;
     private Integer payType;
     private BigDecimal amount;
+    private BigDecimal refundAmount;
     private String channelTradeNo;
     /** 只能按状态做条件更新 */
     @TableField(updateStrategy = FieldStrategy.NEVER)
     private PaymentStatus status;
     private LocalDateTime notifyTime;
+    private LocalDateTime refundTime;
 }

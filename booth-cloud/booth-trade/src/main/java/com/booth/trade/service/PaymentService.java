@@ -13,6 +13,7 @@ import com.booth.trade.pay.AlipayGateway;
 import com.booth.trade.pay.MockPaymentGateway;
 import com.booth.trade.pay.PaymentGateway;
 import com.booth.trade.support.TradeMetrics;
+import com.booth.trade.vo.PaymentRefundVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -115,6 +116,70 @@ public class PaymentService {
         }
     }
 
+    public List<PaymentRefundVO> listRefundRequired() {
+        return paymentRecordMapper.selectList(Wrappers.<PaymentRecord>lambdaQuery()
+                        .eq(PaymentRecord::getStatus, PaymentStatus.REFUND_REQUIRED)
+                        .orderByDesc(PaymentRecord::getId)
+                        .last("LIMIT 100"))
+                .stream()
+                .map(r -> new PaymentRefundVO(
+                        r.getId(), r.getOrderSn(), r.getAmount(), r.getRefundAmount(),
+                        r.getChannelTradeNo(), r.getStatus(), r.getNotifyTime(), r.getRefundTime()))
+                .toList();
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void refundAfterClose(String orderSn, Long adminId) {
+        PaymentRecord record = paymentRecordMapper.selectOne(Wrappers.<PaymentRecord>lambdaQuery()
+                .eq(PaymentRecord::getOrderSn, orderSn)
+                .eq(PaymentRecord::getPayType, PAY_TYPE_ALIPAY));
+        BizException.throwIf(record == null, TradeErrorCode.ORDER_NOT_FOUND);
+        if (record.getStatus() == PaymentStatus.REFUNDED) {
+            return;
+        }
+        BizException.throwIf(record.getStatus() != PaymentStatus.REFUND_REQUIRED, TradeErrorCode.PAY_REFUND_INVALID);
+        BigDecimal refunded = record.getRefundAmount() == null ? BigDecimal.ZERO : record.getRefundAmount();
+        BigDecimal toRefund = record.getAmount().subtract(refunded);
+        BizException.throwIf(toRefund.compareTo(BigDecimal.ZERO) <= 0, TradeErrorCode.PAY_REFUND_INVALID);
+
+        int updated = paymentRecordMapper.update(null, Wrappers.<PaymentRecord>lambdaUpdate()
+                .set(PaymentRecord::getStatus, PaymentStatus.REFUNDED)
+                .set(PaymentRecord::getRefundAmount, record.getAmount())
+                .set(PaymentRecord::getRefundTime, LocalDateTime.now())
+                .eq(PaymentRecord::getId, record.getId())
+                .eq(PaymentRecord::getStatus, PaymentStatus.REFUND_REQUIRED));
+        BizException.throwIf(updated == 0, TradeErrorCode.PAY_REFUND_INVALID);
+
+        gateway().refund(orderSn, "CLOSE-" + orderSn, toRefund, "订单关闭后到账原路退款");
+        tradeMetrics.refundCompleted();
+        log.info("关闭后到账原路退款完成，orderSn={}，金额={}，adminId={}", orderSn, toRefund, adminId);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void refundForReturn(String orderSn, Long returnApplyId, BigDecimal amount) {
+        BizException.throwIf(amount == null || amount.compareTo(BigDecimal.ZERO) <= 0, TradeErrorCode.PAY_REFUND_INVALID);
+        PaymentRecord record = paymentRecordMapper.selectOne(Wrappers.<PaymentRecord>lambdaQuery()
+                .eq(PaymentRecord::getOrderSn, orderSn)
+                .eq(PaymentRecord::getPayType, PAY_TYPE_ALIPAY));
+        if (record == null) {
+            log.warn("售后退款时未找到支付记录，跳过渠道退款，orderSn={}，returnApplyId={}", orderSn, returnApplyId);
+            return;
+        }
+        BizException.throwIf(record.getStatus() != PaymentStatus.SUCCESS, TradeErrorCode.PAY_REFUND_INVALID);
+        int updated = paymentRecordMapper.update(null, Wrappers.<PaymentRecord>lambdaUpdate()
+                .setSql("refund_amount = refund_amount + {0}, status = CASE WHEN refund_amount + {0} >= amount THEN "
+                        + PaymentStatus.REFUNDED.getCode() + " ELSE status END", amount)
+                .set(PaymentRecord::getRefundTime, LocalDateTime.now())
+                .eq(PaymentRecord::getId, record.getId())
+                .eq(PaymentRecord::getStatus, PaymentStatus.SUCCESS)
+                .apply("refund_amount + {0} <= amount", amount));
+        BizException.throwIf(updated == 0, TradeErrorCode.PAY_REFUND_INVALID);
+
+        gateway().refund(orderSn, "RET-" + returnApplyId, amount, "售后退货退款#" + returnApplyId);
+        tradeMetrics.refundCompleted();
+        log.info("售后退货原路退款完成，orderSn={}，returnApplyId={}，金额={}", orderSn, returnApplyId, amount);
+    }
+
     private PaymentGateway gateway() {
         MockPaymentGateway mock = mockGateway.getIfAvailable();
         if (mock != null) {
@@ -138,6 +203,7 @@ public class PaymentService {
         record.setOrderSn(order.getOrderSn());
         record.setPayType(PAY_TYPE_ALIPAY);
         record.setAmount(order.getPayAmount());
+        record.setRefundAmount(BigDecimal.ZERO);
         record.setStatus(PaymentStatus.WAIT_PAY);
         try {
             paymentRecordMapper.insert(record);

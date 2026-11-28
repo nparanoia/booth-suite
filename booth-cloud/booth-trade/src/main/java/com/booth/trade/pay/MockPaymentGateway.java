@@ -20,4 +20,9 @@ public class MockPaymentGateway implements PaymentGateway {
     public String createPay(TradeOrder order) {
         return "mock://pay/" + order.getOrderSn();
     }
+
+    @Override
+    public String refund(String orderSn, String outRequestNo, BigDecimal amount, String reason) {
+        return "MOCK-REFUND-" + outRequestNo;
+    }
 }

@@ -16,12 +16,14 @@ import com.booth.product.vo.ProductDetailVO;
 import com.booth.product.vo.SkuVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -30,8 +32,8 @@ import java.util.stream.Collectors;
 /**
  * 前台商品详情和分类树的两级缓存。
  * 内存缓存 30 秒，Redis 10 分钟再加最多 2 分钟的随机时间。
- * 不存在的商品缓存空值 60 秒。同一个 key 同时失效时只有一个请求回源。
- * 可售库存和销量每次现查，不放进上面的长缓存。
+ * 不存在的商品缓存空值 60 秒。同一个 key 同时失效时只有一个请求回源，分布式锁带随机令牌并用 Lua 校验归属后释放。
+ * 可售库存、销量与上架状态采用 3 秒本地 / 5 秒 Redis 短缓存，并在库存变更或上下架时主动失效。
  */
 @Slf4j
 @Service
@@ -39,10 +41,16 @@ public class ProductViewCache {
 
     public static final String CHANNEL = "booth:product:cache";
     private static final String DETAIL_PREFIX = "booth:product:detail:";
+    private static final String SNAPSHOT_PREFIX = "booth:product:snapshot:";
     private static final String TREE_KEY = "booth:product:category-tree";
     private static final String NIL = "nil";
     private static final Duration NIL_TTL = Duration.ofSeconds(60);
     private static final Duration LOCAL_TTL = Duration.ofSeconds(30);
+    private static final Duration SNAPSHOT_LOCAL_TTL = Duration.ofSeconds(3);
+    private static final Duration SNAPSHOT_REDIS_TTL = Duration.ofSeconds(5);
+    private static final DefaultRedisScript<Long> UNLOCK_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+            Long.class);
 
     private final StringRedisTemplate redis;
     private final ObjectMapper objectMapper;
@@ -51,6 +59,10 @@ public class ProductViewCache {
     private final Cache<Long, Optional<ProductDetailVO>> details = Caffeine.newBuilder()
             .maximumSize(10_000)
             .expireAfterWrite(LOCAL_TTL)
+            .build();
+    private final Cache<Long, StockSnapshot> snapshots = Caffeine.newBuilder()
+            .maximumSize(10_000)
+            .expireAfterWrite(SNAPSHOT_LOCAL_TTL)
             .build();
     private final Cache<String, List<CategoryTreeVO>> trees = Caffeine.newBuilder()
             .maximumSize(4)
@@ -94,11 +106,26 @@ public class ProductViewCache {
 
     public void evictProduct(Long id) {
         details.invalidate(id);
+        snapshots.invalidate(id);
         try {
             redis.delete(DETAIL_PREFIX + id);
+            redis.delete(SNAPSHOT_PREFIX + id);
             redis.convertAndSend(CHANNEL, "p:" + id);
         } catch (RuntimeException e) {
             log.warn("删除商品详情缓存失败，id={}", id, e);
+        }
+    }
+
+    public void evictStock(Long productId) {
+        if (productId == null) {
+            return;
+        }
+        snapshots.invalidate(productId);
+        try {
+            redis.delete(SNAPSHOT_PREFIX + productId);
+            redis.convertAndSend(CHANNEL, "s:" + productId);
+        } catch (RuntimeException e) {
+            log.warn("删除商品库存快照缓存失败，productId={}", productId, e);
         }
     }
 
@@ -120,7 +147,11 @@ public class ProductViewCache {
             return;
         }
         if (body.startsWith("p:")) {
-            details.invalidate(Long.valueOf(body.substring(2)));
+            Long id = Long.valueOf(body.substring(2));
+            details.invalidate(id);
+            snapshots.invalidate(id);
+        } else if (body.startsWith("s:")) {
+            snapshots.invalidate(Long.valueOf(body.substring(2)));
         } else if ("c".equals(body)) {
             trees.invalidateAll();
         }
@@ -128,7 +159,8 @@ public class ProductViewCache {
 
     private Optional<ProductDetailVO> loadDetail(Long id, Supplier<ProductDetailVO> loader) {
         String lockKey = "booth:product:lock:detail:" + id;
-        boolean locked = Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lockKey, "1", Duration.ofSeconds(5)));
+        String lockToken = UUID.randomUUID().toString();
+        boolean locked = Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lockKey, lockToken, Duration.ofSeconds(5)));
         if (!locked) {
             Optional<ProductDetailVO> waited = waitDetail(id);
             if (waited != null) {
@@ -142,14 +174,15 @@ public class ProductViewCache {
             return loaded == null ? Optional.empty() : Optional.of(loaded);
         } finally {
             if (locked) {
-                redis.delete(lockKey);
+                unlock(lockKey, lockToken);
             }
         }
     }
 
     private List<CategoryTreeVO> loadTree(Supplier<List<CategoryTreeVO>> loader) {
         String lockKey = "booth:product:lock:tree";
-        boolean locked = Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lockKey, "1", Duration.ofSeconds(5)));
+        String lockToken = UUID.randomUUID().toString();
+        boolean locked = Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lockKey, lockToken, Duration.ofSeconds(5)));
         if (!locked) {
             List<CategoryTreeVO> waited = waitTree();
             if (waited != null) {
@@ -162,8 +195,16 @@ public class ProductViewCache {
             return loaded;
         } finally {
             if (locked) {
-                redis.delete(lockKey);
+                unlock(lockKey, lockToken);
             }
+        }
+    }
+
+    private void unlock(String lockKey, String lockToken) {
+        try {
+            redis.execute(UNLOCK_SCRIPT, List.of(lockKey), lockToken);
+        } catch (RuntimeException e) {
+            log.warn("释放缓存回源锁失败，key={}", lockKey, e);
         }
     }
 
@@ -245,29 +286,85 @@ public class ProductViewCache {
     }
 
     /**
-     * 详情正文走缓存，库存和销量看当前数据库。商品已经下架时立刻当作不存在，并清掉缓存。
+     * 详情正文走长缓存，库存/销量/上架状态优先读短 TTL 快照（3 秒本地 + 5 秒 Redis），未命中再查数据库。
+     * 商品已经下架时立刻当作不存在，并清掉缓存。
      */
     private ProductDetailVO overlay(ProductDetailVO cached) {
-        Product product = productMapper.selectOne(Wrappers.<Product>lambdaQuery()
-                .select(Product::getId, Product::getSale, Product::getPublishStatus)
-                .eq(Product::getId, cached.id()));
-        if (product == null || product.getPublishStatus() != PublishStatus.ON_SHELF) {
+        StockSnapshot snapshot = snapshots.getIfPresent(cached.id());
+        if (snapshot == null) {
+            snapshot = readSnapshot(cached.id());
+            if (snapshot != null) {
+                snapshots.put(cached.id(), snapshot);
+            }
+        }
+        if (snapshot == null) {
+            snapshot = loadSnapshot(cached.id());
+            if (snapshot == null) {
+                evictProduct(cached.id());
+                return null;
+            }
+            writeSnapshot(cached.id(), snapshot);
+        }
+        if (snapshot.publishStatus() != PublishStatus.ON_SHELF) {
             evictProduct(cached.id());
             return null;
         }
-        Map<Long, Sku> skus = skuMapper.selectList(Wrappers.<Sku>lambdaQuery()
-                        .select(Sku::getId, Sku::getStock, Sku::getLockStock, Sku::getSale)
-                        .eq(Sku::getProductId, cached.id()))
-                .stream()
-                .collect(Collectors.toMap(Sku::getId, Function.identity()));
+        Map<Long, SkuSnapshot> skuSnapshots = snapshot.skus() == null ? Map.of() : snapshot.skus();
         List<SkuVO> freshSkus = cached.skus() == null ? List.of() : cached.skus().stream().map(vo -> {
-            Sku sku = skus.get(vo.id());
-            if (sku == null || sku.getStock() == null || sku.getLockStock() == null) {
+            SkuSnapshot s = skuSnapshots.get(vo.id());
+            if (s == null) {
                 return vo.withStock(0, vo.sale() == null ? 0 : vo.sale());
             }
-            return vo.withStock(sku.availableStock(), sku.getSale() == null ? 0 : sku.getSale());
+            return vo.withStock(s.availableStock(), s.sale());
         }).toList();
-        return cached.fresh(product.getSale(), freshSkus);
+        return cached.fresh(snapshot.sale(), freshSkus);
+    }
+
+    private StockSnapshot loadSnapshot(Long productId) {
+        Product product = productMapper.selectOne(Wrappers.<Product>lambdaQuery()
+                .select(Product::getId, Product::getSale, Product::getPublishStatus)
+                .eq(Product::getId, productId));
+        if (product == null || product.getPublishStatus() != PublishStatus.ON_SHELF) {
+            return null;
+        }
+        Map<Long, SkuSnapshot> skuMap = skuMapper.selectList(Wrappers.<Sku>lambdaQuery()
+                        .select(Sku::getId, Sku::getStock, Sku::getLockStock, Sku::getSale)
+                        .eq(Sku::getProductId, productId))
+                .stream()
+                .collect(Collectors.toMap(Sku::getId, sku -> {
+                    int available = (sku.getStock() == null || sku.getLockStock() == null) ? 0 : sku.availableStock();
+                    int sale = sku.getSale() == null ? 0 : sku.getSale();
+                    return new SkuSnapshot(available, sale);
+                }));
+        return new StockSnapshot(product.getPublishStatus(), product.getSale(), skuMap);
+    }
+
+    private StockSnapshot readSnapshot(Long productId) {
+        String json = redis.opsForValue().get(SNAPSHOT_PREFIX + productId);
+        if (json == null) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, StockSnapshot.class);
+        } catch (JsonProcessingException e) {
+            redis.delete(SNAPSHOT_PREFIX + productId);
+            return null;
+        }
+    }
+
+    private void writeSnapshot(Long productId, StockSnapshot snapshot) {
+        snapshots.put(productId, snapshot);
+        try {
+            redis.opsForValue().set(SNAPSHOT_PREFIX + productId, toJson(snapshot), SNAPSHOT_REDIS_TTL);
+        } catch (RuntimeException e) {
+            log.warn("写入商品库存快照缓存失败，productId={}", productId, e);
+        }
+    }
+
+    private record SkuSnapshot(int availableStock, int sale) {
+    }
+
+    private record StockSnapshot(PublishStatus publishStatus, Integer sale, Map<Long, SkuSnapshot> skus) {
     }
 
     private String toJson(Object value) {

@@ -8,6 +8,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** 单测与兜底限流。 */
@@ -46,9 +47,14 @@ public class InMemoryUserRateLimiter implements UserRateLimiter {
         AtomicInteger counter = inflight.computeIfAbsent(key, k -> new AtomicInteger());
         int current = counter.incrementAndGet();
         if (current > maxConcurrent) {
-            counter.decrementAndGet();
+            counter.updateAndGet(v -> Math.max(0, v - 1));
             throw new ApiException(429, 42902, "同一账号并发对话过多，请稍后再试");
         }
-        return () -> counter.decrementAndGet();
+        AtomicBoolean released = new AtomicBoolean(false);
+        return () -> {
+            if (released.compareAndSet(false, true)) {
+                counter.updateAndGet(v -> Math.max(0, v - 1));
+            }
+        };
     }
 }

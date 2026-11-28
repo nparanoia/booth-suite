@@ -26,6 +26,7 @@ public class ReturnService {
 
     private final OrderReturnApplyMapper returnApplyMapper;
     private final OrderLifecycleService lifecycleService;
+    private final PaymentService paymentService;
 
     @Transactional(rollbackFor = Exception.class)
     public Long apply(Long memberId, String orderSn, ReturnApplyRequest request) {
@@ -76,8 +77,12 @@ public class ReturnService {
         transit(id, ReturnStatus.PENDING, ReturnStatus.REJECTED, adminId, request == null ? null : request.note(), true);
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public void receive(Long id, Long adminId, HandleNoteRequest request) {
+        OrderReturnApply apply = returnApplyMapper.selectById(id);
+        BizException.throwIf(apply == null, TradeErrorCode.RETURN_NOT_FOUND);
         transit(id, ReturnStatus.RETURNING, ReturnStatus.COMPLETED, adminId, request == null ? null : request.note(), false);
+        paymentService.refundForReturn(apply.getOrderSn(), apply.getId(), apply.getReturnAmount());
     }
 
     private void transit(Long id, ReturnStatus from, ReturnStatus to, Long adminId, String note, boolean handle) {

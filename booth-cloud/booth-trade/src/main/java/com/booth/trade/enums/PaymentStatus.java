@@ -12,7 +12,8 @@ public enum PaymentStatus {
     SUCCESS(1, "支付成功"),
     CLOSED(2, "已关闭"),
     /** 订单已关闭后收到支付成功通知，钱还在渠道里，需要退款 */
-    REFUND_REQUIRED(3, "关闭后到账待退款");
+    REFUND_REQUIRED(3, "关闭后到账待退款"),
+    REFUNDED(4, "已退款");
 
     @EnumValue
     private final int code;

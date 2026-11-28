@@ -7,7 +7,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
-import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -19,7 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** OpenAI 兼容 chat completions（单测与兼容保留；生产对话走 Spring AI ChatClient）。 */
+/** 单测与基准评测专用的 OpenAI 兼容客户端（生产对话统一走 Spring AI ChatClient）。 */
 @Slf4j
 public class OpenAiCompatibleClient implements LlmClient {
 

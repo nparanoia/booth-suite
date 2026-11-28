@@ -81,10 +81,12 @@ public final class KnowledgeStore {
         ), vectorLiteral, vectorLiteral, limit);
     }
 
-    public List<Row> containing(String phrase) {
+    public List<Row> containing(String phrase, String vectorLiteral) {
         String pattern = likePattern(phrase);
         return jdbc.query("""
-                SELECT source, heading, content, 0 AS cosine, valid_from, valid_to
+                SELECT source, heading, content,
+                       1 - (embedding <=> CAST(? AS vector)) AS cosine,
+                       valid_from, valid_to
                 FROM knowledge_chunk
                 WHERE (heading LIKE ? ESCAPE '!' OR content LIKE ? ESCAPE '!')
                   AND (valid_from IS NULL OR valid_from <= now())
@@ -93,11 +95,11 @@ public final class KnowledgeStore {
                 rs.getString("source"),
                 rs.getString("heading"),
                 rs.getString("content"),
-                0,
+                rs.getDouble("cosine"),
                 null,
                 toInstant(rs.getTimestamp("valid_from")),
                 toInstant(rs.getTimestamp("valid_to"))
-        ), pattern, pattern);
+        ), vectorLiteral, pattern, pattern);
     }
 
     public List<Map<String, Object>> listAll(int limit) {

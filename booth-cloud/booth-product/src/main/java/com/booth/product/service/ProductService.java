@@ -169,6 +169,10 @@ public class ProductService {
             requireSku(skuId);
             throw new BizException(ProductErrorCode.STOCK_BELOW_LOCKED);
         }
+        Sku sku = skuMapper.selectById(skuId);
+        if (sku != null) {
+            viewCache.evictStock(sku.getProductId());
+        }
     }
 
     private void fillRelations(Product product, ProductSaveRequest request) {
