@@ -5,6 +5,7 @@ import com.booth.agent.chat.ChatRequest;
 import com.booth.agent.chat.ChatResponse;
 import com.booth.agent.chat.ChatRun;
 import com.booth.agent.chat.ConfirmRequest;
+import com.booth.agent.common.ApiException;
 import com.booth.agent.llm.MemberAssistantTools;
 import com.booth.agent.support.Harness;
 import com.booth.agent.support.Props;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 直接覆盖生产路径 LlmToolLoop.chatWithSpringAi + MemberAssistantTools。 */
@@ -208,6 +210,45 @@ class SpringAiToolLoopTest {
         assertEquals("CANCELLED", response.debug().get("stoppedReason"));
     }
 
+    @Test
+    void midStreamFailureAfterPartialTokensDoesNotConcatenateRuleFallback() throws Exception {
+        ScriptedSpringAiChatModel chatModel = new ScriptedSpringAiChatModel();
+        chatModel.streamedErrorAfterChunks = List.of("您好，请问");
+        Harness harness = Harness.withSpringAiModel(Props.llm(), chatModel);
+
+        List<String> tokens = new ArrayList<>();
+        ChatRun run = ChatRun.start("member-a", "sai-mid-fail");
+        ApiException ex = assertThrows(ApiException.class, () -> harness.orchestrator.chat(MEMBER,
+                new ChatRequest("你好", "sai-mid-fail"),
+                run,
+                recordingListener(tokens, new boolean[1])));
+
+        assertEquals(50201, ex.getCode());
+        assertEquals(List.of("您好，请问"), tokens);
+        assertNull(MemberAssistantTools.CONTEXT.get());
+        assertNull(MemberAssistantTools.GUARD.get());
+        assertNull(MemberAssistantTools.STEPS.get());
+        assertNull(MemberAssistantTools.REMEMBERED_ORDER_SN.get());
+    }
+
+    @Test
+    void preStreamFailureBeforeAnyTokenStillFallsBackToRuleChat() throws Exception {
+        ScriptedSpringAiChatModel chatModel = new ScriptedSpringAiChatModel();
+        chatModel.throwOnCall = new RuntimeException("upstream 502");
+        Harness harness = Harness.withSpringAiModel(Props.llm(), chatModel);
+
+        List<String> tokens = new ArrayList<>();
+        ChatRun run = ChatRun.start("member-a", "sai-pre-fail");
+        ChatResponse response = harness.orchestrator.chat(MEMBER,
+                new ChatRequest("查订单 " + ORDER, "sai-pre-fail"),
+                run,
+                recordingListener(tokens, new boolean[1]));
+
+        assertEquals(Boolean.TRUE, response.debug().get("llmFallback"));
+        assertTrue(response.reply().contains("已完成"));
+        assertTrue(String.join("", tokens).contains("已完成"));
+    }
+
     private static ChatListener recordingListener(List<String> tokens, boolean[] cancelledFlag) {
         return new ChatListener() {
             @Override
@@ -249,6 +290,7 @@ class SpringAiToolLoopTest {
         private final Queue<org.springframework.ai.chat.model.ChatResponse> queue = new ArrayDeque<>();
         private final Queue<List<String>> streamedChunks = new ArrayDeque<>();
         private final List<Prompt> seenPrompts = new ArrayList<>();
+        private List<String> streamedErrorAfterChunks;
         private RuntimeException throwOnCall;
 
         void enqueueToolCall(String id, String name, String argsJson) {
@@ -306,6 +348,14 @@ class SpringAiToolLoopTest {
                 queue.poll();
                 ToolExecutionResult result = toolCallingManager.executeToolCalls(prompt, next);
                 return stream(new Prompt(result.conversationHistory(), prompt.getOptions()));
+            }
+            if (streamedErrorAfterChunks != null) {
+                List<String> head = streamedErrorAfterChunks;
+                streamedErrorAfterChunks = null;
+                return Flux.fromIterable(head)
+                        .map(c -> new org.springframework.ai.chat.model.ChatResponse(
+                                List.of(new Generation(new AssistantMessage(c)))))
+                        .concatWith(Flux.error(new RuntimeException("stream reset")));
             }
             List<String> chunks = streamedChunks.poll();
             if (chunks != null) {

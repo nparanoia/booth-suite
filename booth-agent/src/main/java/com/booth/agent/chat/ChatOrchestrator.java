@@ -87,6 +87,10 @@ public class ChatOrchestrator {
             try {
                 response = llmToolLoop.chat(token, request, conversationId, active, sink);
             } catch (LlmUnavailableException | UseRuleFallback exception) {
+                if (exception instanceof LlmUnavailableException unavailable && unavailable.partialStreamed()) {
+                    log.warn("流式生成中途失败且已推送部分内容，终止本次流: {}", exception.getMessage());
+                    throw new ApiException(502, 50201, "大模型连接中断，请重新发送");
+                }
                 log.warn("改走规则分流: {}", exception.getMessage());
                 ChatResponse fallback = rules.chat(token, request, conversationId, active, sink);
                 Map<String, Object> debug = new LinkedHashMap<>(fallback.debug());
@@ -114,11 +118,15 @@ public class ChatOrchestrator {
         }
         String reply = response.reply() == null ? "" : response.reply();
         boolean alreadyStreamed = response.debug() != null && Boolean.TRUE.equals(response.debug().get("streamedLive"));
+        boolean preambleStreamed = response.debug() != null && Boolean.TRUE.equals(response.debug().get("preambleStreamed"));
         StringBuilder shown = new StringBuilder();
         boolean stopped = run.cancelled();
         if (alreadyStreamed) {
             shown.append(reply);
         } else if (!stopped) {
+            if (preambleStreamed && !reply.isEmpty()) {
+                listener.token("\n\n");
+            }
             for (String piece : ReplyChunks.split(reply)) {
                 if (run.cancelled()) {
                     stopped = true;

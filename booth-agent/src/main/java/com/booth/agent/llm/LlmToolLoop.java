@@ -158,9 +158,9 @@ public class LlmToolLoop {
         MemberAssistantTools.GUARD.set(guard);
         MemberAssistantTools.STEPS.set(steps);
         MemberAssistantTools.REMEMBERED_ORDER_SN.set(memory == null ? null : memory.orderSn());
+        AtomicBoolean streamedLive = new AtomicBoolean(false);
         try {
             String content;
-            AtomicBoolean streamedLive = new AtomicBoolean(false);
             if (events instanceof ChatListener listener && listener.enabled()) {
                 StringBuilder contentBuilder = new StringBuilder();
                 chatClient.prompt()
@@ -192,7 +192,7 @@ public class LlmToolLoop {
             if (run != null && run.cancelled()) {
                 ChatResponse cancelled = ChatViews.finish("llm", conversationId, snapshot,
                         streamedLive.get() ? content : null, "CANCELLED");
-                return withStreamedFlag(cancelled, streamedLive.get());
+                return withStreamFlags(cancelled, streamedLive.get(), false);
             }
             if (snapshot.isEmpty() && decision.type() != IntentType.CHITCHAT) {
                 throw new UseRuleFallback("模型没有为业务问题选择工具");
@@ -209,11 +209,12 @@ public class LlmToolLoop {
             ChatResponse finished = ChatViews.finish("llm", conversationId, snapshot, content, stopped);
             // 仅当真正向外推送的是模型合成文本时标 streamedLive，避免单工具事实被跳过
             boolean pushedLive = streamedLive.get() && canStreamModelText(snapshot, decision);
-            return withStreamedFlag(finished, pushedLive);
+            boolean preambleStreamed = streamedLive.get() && !pushedLive;
+            return withStreamFlags(finished, pushedLive, preambleStreamed);
         } catch (UseRuleFallback | LlmUnavailableException exception) {
             throw exception;
         } catch (RuntimeException exception) {
-            throw new LlmUnavailableException("Spring AI 调用失败: " + exception.getMessage());
+            throw new LlmUnavailableException("Spring AI 调用失败: " + exception.getMessage(), streamedLive.get());
         } finally {
             MemberAssistantTools.CONTEXT.remove();
             MemberAssistantTools.GUARD.remove();
@@ -236,12 +237,17 @@ public class LlmToolLoop {
         }
     }
 
-    private static ChatResponse withStreamedFlag(ChatResponse response, boolean streamedLive) {
-        if (!streamedLive) {
+    private static ChatResponse withStreamFlags(ChatResponse response, boolean streamedLive, boolean preambleStreamed) {
+        if (!streamedLive && !preambleStreamed) {
             return response;
         }
         Map<String, Object> debug = new LinkedHashMap<>(response.debug());
-        debug.put("streamedLive", true);
+        if (streamedLive) {
+            debug.put("streamedLive", true);
+        }
+        if (preambleStreamed) {
+            debug.put("preambleStreamed", true);
+        }
         return new ChatResponse(response.reply(), response.intent(), response.conversationId(),
                 response.confirm(), response.sources(), debug);
     }

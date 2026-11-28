@@ -160,21 +160,9 @@ public class WriteActionService {
                 payload.reason(), payload.description(), row.conversationId(), row.paramFingerprint()
         );
 
+        Optional<String> appliedRef;
         try {
-            Optional<String> appliedRef = probeStoreApplied(token, command, payload);
-            if (appliedRef.isPresent()) {
-                String resultRef = appliedRef.get();
-                repository.markSuccess(row.id(), resultRef);
-                log.info("write reconcile hit action={} member={} orderSn={} ticketId={} resultRef={}",
-                        type, Tokens.fingerprint(token), row.orderSn(), row.ticketId(), resultRef);
-                sessionService.recordAudit(token, row.ticketId(), command.asTicket(), true, 0, resultRef,
-                        auditMessage(type));
-                sessionService.clearPending(token, row.conversationId());
-                traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
-                        true, null, started);
-                return successResponse(type, row.orderSn(), row.orderItemId(), payload, resultRef, row.id(),
-                        false, true, null);
-            }
+            appliedRef = probeStoreApplied(token, command, payload);
         } catch (ToolExecutionException exception) {
             if (exception.kind() == ToolErrorKind.TIMEOUT) {
                 repository.markFailed(row.id(), "核对状态超时，请稍后再试", true);
@@ -189,6 +177,26 @@ public class WriteActionService {
             traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
                     false, String.valueOf(exception.code()), started);
             throw mapToApiException(exception);
+        } catch (RuntimeException exception) {
+            String err = safeError("核对状态异常", exception);
+            repository.markFailed(row.id(), err, true);
+            sessionService.recordAudit(token, row.ticketId(), command.asTicket(), false, 50202, null, err);
+            traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
+                    false, "50202", started);
+            throw new ApiException(502, 50202, "核对商城状态异常，请稍后重试或联系客服处理");
+        }
+        if (appliedRef.isPresent()) {
+            String resultRef = appliedRef.get();
+            repository.markSuccess(row.id(), resultRef);
+            log.info("write reconcile hit action={} member={} orderSn={} ticketId={} resultRef={}",
+                    type, Tokens.fingerprint(token), row.orderSn(), row.ticketId(), resultRef);
+            sessionService.recordAudit(token, row.ticketId(), command.asTicket(), true, 0, resultRef,
+                    auditMessage(type));
+            sessionService.clearPending(token, row.conversationId());
+            traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
+                    true, null, started);
+            return successResponse(type, row.orderSn(), row.orderItemId(), payload, resultRef, row.id(),
+                    false, true, null);
         }
 
         if (row.attempts() >= row.maxAttempts()) {
@@ -225,6 +233,8 @@ public class WriteActionService {
 
     private ChatResponse executeWrite(String token, WriteCommand command, WriteActionRecord row, long started) {
         WriteActionType type = command.type();
+        String resultRef;
+        String customReply = null;
         try {
             if (type == WriteActionType.APPLY_RETURN) {
                 try {
@@ -233,28 +243,27 @@ public class WriteActionService {
                             "reason", command.reason() == null ? "七天无理由" : command.reason(),
                             "description", command.description() == null ? "" : command.description()
                     ));
-                    String returnId = returnIdOf(data);
-                    return completeSuccess(token, command, row, returnId, null, started);
+                    resultRef = returnIdOf(data);
                 } catch (ToolExecutionException exception) {
                     if (isReturnAlreadyExists(exception)) {
                         String existingId = findExistingReturnId(token, command.orderSn(), command.orderItemId())
                                 .orElse("已存在");
-                        String customReply = "该商品已提交过售后（单号 " + existingId + "），未重复建单。";
-                        return completeSuccess(token, command, row, existingId, customReply, started);
+                        resultRef = existingId;
+                        customReply = "该商品已提交过售后（单号 " + existingId + "），未重复建单。";
+                    } else {
+                        throw exception;
                     }
-                    throw exception;
                 }
-            }
-            if (type == WriteActionType.CANCEL_ORDER) {
+            } else if (type == WriteActionType.CANCEL_ORDER) {
                 storeApi.cancelOrder(token, command.orderSn());
-                return completeSuccess(token, command, row, command.orderSn(), null, started);
-            }
-            if (type == WriteActionType.CHANGE_ADDRESS) {
+                resultRef = command.orderSn();
+            } else if (type == WriteActionType.CHANGE_ADDRESS) {
                 ReceiverAddress address = parseReceiver(command.description());
                 storeApi.updateReceiver(token, command.orderSn(), address.toStoreBody());
-                return completeSuccess(token, command, row, command.orderSn(), null, started);
+                resultRef = command.orderSn();
+            } else {
+                throw ToolExecutionException.ready(ToolErrorKind.PARAM, 40003, "不支持的写动作");
             }
-            throw ToolExecutionException.ready(ToolErrorKind.PARAM, 40003, "不支持的写动作");
         } catch (ToolExecutionException exception) {
             boolean needReconcile = exception.kind() == ToolErrorKind.TIMEOUT;
             repository.markFailed(row.id(), exception.getMessage(), needReconcile);
@@ -273,7 +282,22 @@ public class WriteActionService {
                         type.verb() + "响应超时，请稍后点击确认卡重试（系统会先核对商城状态，不会重复建单）");
             }
             throw mapToApiException(exception);
+        } catch (RuntimeException exception) {
+            String err = safeError("执行异常", exception);
+            repository.markFailed(row.id(), err, true);
+            log.warn("write unexpected failure action={} member={} orderSn={} ticketId={} message={}",
+                    type, Tokens.fingerprint(token), command.orderSn(), command.ticketId(), err, exception);
+            sessionService.recordAudit(token, command.ticketId(), command.asTicket(), false, 50202, null, err);
+            traceService.recordConfirm(token, command.conversationId(), argumentSummary(type, command.orderSn()),
+                    false, "50202", started);
+            throw new ApiException(502, 50202, type.verb() + "处理异常，请稍后点击确认卡重试核对");
         }
+        return completeSuccess(token, command, row, resultRef, customReply, started);
+    }
+
+    private static String safeError(String prefix, RuntimeException exception) {
+        String msg = exception.getMessage();
+        return StringUtils.hasText(msg) ? prefix + ": " + msg : prefix + ": " + exception.getClass().getSimpleName();
     }
 
     private ChatResponse completeSuccess(String token, WriteCommand command, WriteActionRecord row,

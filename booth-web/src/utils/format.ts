@@ -23,6 +23,19 @@ export function orderStatusLabel(status: string) {
   return ORDER_STATUS[status] || status
 }
 
+export const PAYMENT_STATUS: Record<string, string> = {
+  WAIT_PAY: '待支付',
+  SUCCESS: '支付成功',
+  CLOSED: '已关闭',
+  REFUND_REQUIRED: '待原路退款',
+  REFUNDED: '已退款',
+}
+
+export function paymentStatusLabel(status?: string | null) {
+  if (!status) return ''
+  return PAYMENT_STATUS[status] || status
+}
+
 export function placeholderPic(seed: string | number = 'qinglan') {
   return `https://picsum.photos/seed/${encodeURIComponent(String(seed))}/600/600`
 }

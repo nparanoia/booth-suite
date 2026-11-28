@@ -147,21 +147,36 @@ public class ProductViewCache {
             return;
         }
         if (body.startsWith("p:")) {
-            Long id = Long.valueOf(body.substring(2));
-            details.invalidate(id);
-            snapshots.invalidate(id);
+            Long id = parseId(body.substring(2));
+            if (id != null) {
+                details.invalidate(id);
+                snapshots.invalidate(id);
+            }
         } else if (body.startsWith("s:")) {
-            snapshots.invalidate(Long.valueOf(body.substring(2)));
+            Long id = parseId(body.substring(2));
+            if (id != null) {
+                snapshots.invalidate(id);
+            }
         } else if ("c".equals(body)) {
             trees.invalidateAll();
+        }
+    }
+
+    private Long parseId(String raw) {
+        try {
+            return Long.valueOf(raw);
+        } catch (NumberFormatException e) {
+            log.warn("忽略格式异常的缓存失效消息，payload={}", raw);
+            return null;
         }
     }
 
     private Optional<ProductDetailVO> loadDetail(Long id, Supplier<ProductDetailVO> loader) {
         String lockKey = "booth:product:lock:detail:" + id;
         String lockToken = UUID.randomUUID().toString();
-        boolean locked = Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lockKey, lockToken, Duration.ofSeconds(5)));
-        if (!locked) {
+        Boolean lockResult = tryLock(lockKey, lockToken);
+        boolean locked = Boolean.TRUE.equals(lockResult);
+        if (Boolean.FALSE.equals(lockResult)) {
             Optional<ProductDetailVO> waited = waitDetail(id);
             if (waited != null) {
                 return waited;
@@ -182,8 +197,9 @@ public class ProductViewCache {
     private List<CategoryTreeVO> loadTree(Supplier<List<CategoryTreeVO>> loader) {
         String lockKey = "booth:product:lock:tree";
         String lockToken = UUID.randomUUID().toString();
-        boolean locked = Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lockKey, lockToken, Duration.ofSeconds(5)));
-        if (!locked) {
+        Boolean lockResult = tryLock(lockKey, lockToken);
+        boolean locked = Boolean.TRUE.equals(lockResult);
+        if (Boolean.FALSE.equals(lockResult)) {
             List<CategoryTreeVO> waited = waitTree();
             if (waited != null) {
                 return waited;
@@ -197,6 +213,15 @@ public class ProductViewCache {
             if (locked) {
                 unlock(lockKey, lockToken);
             }
+        }
+    }
+
+    private Boolean tryLock(String lockKey, String lockToken) {
+        try {
+            return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lockKey, lockToken, Duration.ofSeconds(5)));
+        } catch (RuntimeException e) {
+            log.warn("获取缓存回源锁失败，直接回源，key={}", lockKey, e);
+            return null;
         }
     }
 
@@ -243,69 +268,83 @@ public class ProductViewCache {
     private void writeDetail(Long id, ProductDetailVO loaded) {
         details.put(id, loaded == null ? Optional.empty() : Optional.of(loaded));
         Duration ttl = loaded == null ? NIL_TTL : Duration.ofMinutes(10).plusSeconds(ThreadLocalRandom.current().nextInt(121));
-        redis.opsForValue().set(DETAIL_PREFIX + id, loaded == null ? NIL : toJson(loaded), ttl);
+        try {
+            redis.opsForValue().set(DETAIL_PREFIX + id, loaded == null ? NIL : toJson(loaded), ttl);
+        } catch (RuntimeException e) {
+            log.warn("写入商品详情缓存失败，id={}", id, e);
+        }
     }
 
     private void writeTree(List<CategoryTreeVO> loaded) {
         trees.put(TREE_KEY, loaded);
-        redis.opsForValue().set(TREE_KEY, toJson(loaded),
-                Duration.ofMinutes(10).plusSeconds(ThreadLocalRandom.current().nextInt(121)));
+        try {
+            redis.opsForValue().set(TREE_KEY, toJson(loaded),
+                    Duration.ofMinutes(10).plusSeconds(ThreadLocalRandom.current().nextInt(121)));
+        } catch (RuntimeException e) {
+            log.warn("写入分类树缓存失败", e);
+        }
     }
 
     /**
      * 缺失返回 null，缓存的空值返回 Optional.empty()，两者不能混。
      */
     private Optional<ProductDetailVO> readDetail(Long id) {
-        String json = redis.opsForValue().get(DETAIL_PREFIX + id);
-        if (json == null) {
-            return null;
-        }
-        if (NIL.equals(json)) {
-            return Optional.empty();
-        }
         try {
-            return Optional.of(objectMapper.readValue(json, ProductDetailVO.class));
-        } catch (JsonProcessingException e) {
-            redis.delete(DETAIL_PREFIX + id);
+            String json = redis.opsForValue().get(DETAIL_PREFIX + id);
+            if (json == null) {
+                return null;
+            }
+            if (NIL.equals(json)) {
+                return Optional.empty();
+            }
+            try {
+                return Optional.of(objectMapper.readValue(json, ProductDetailVO.class));
+            } catch (JsonProcessingException e) {
+                deleteQuietly(DETAIL_PREFIX + id);
+                return null;
+            }
+        } catch (RuntimeException e) {
+            log.warn("读取商品详情缓存失败，降级回源，id={}", id, e);
             return null;
         }
     }
 
     private List<CategoryTreeVO> readTree() {
-        String json = redis.opsForValue().get(TREE_KEY);
-        if (json == null) {
-            return null;
-        }
         try {
-            return objectMapper.readValue(json, new TypeReference<List<CategoryTreeVO>>() {
-            });
-        } catch (JsonProcessingException e) {
-            redis.delete(TREE_KEY);
+            String json = redis.opsForValue().get(TREE_KEY);
+            if (json == null) {
+                return null;
+            }
+            try {
+                return objectMapper.readValue(json, new TypeReference<List<CategoryTreeVO>>() {
+                });
+            } catch (JsonProcessingException e) {
+                deleteQuietly(TREE_KEY);
+                return null;
+            }
+        } catch (RuntimeException e) {
+            log.warn("读取分类树缓存失败，降级回源", e);
             return null;
         }
     }
 
     /**
      * 详情正文走长缓存，库存/销量/上架状态优先读短 TTL 快照（3 秒本地 + 5 秒 Redis），未命中再查数据库。
-     * 商品已经下架时立刻当作不存在，并清掉缓存。
+     * 通过 Caffeine 单 key 原子加载避免本地快照失效时的并发击穿；商品已下架时在 lambda 外清掉缓存。
      */
     private ProductDetailVO overlay(ProductDetailVO cached) {
-        StockSnapshot snapshot = snapshots.getIfPresent(cached.id());
-        if (snapshot == null) {
-            snapshot = readSnapshot(cached.id());
-            if (snapshot != null) {
-                snapshots.put(cached.id(), snapshot);
+        StockSnapshot snapshot = snapshots.get(cached.id(), id -> {
+            StockSnapshot remote = readSnapshot(id);
+            if (remote != null) {
+                return remote;
             }
-        }
-        if (snapshot == null) {
-            snapshot = loadSnapshot(cached.id());
-            if (snapshot == null) {
-                evictProduct(cached.id());
-                return null;
+            StockSnapshot loaded = loadSnapshot(id);
+            if (loaded != null) {
+                writeSnapshotToRedis(id, loaded);
             }
-            writeSnapshot(cached.id(), snapshot);
-        }
-        if (snapshot.publishStatus() != PublishStatus.ON_SHELF) {
+            return loaded;
+        });
+        if (snapshot == null || snapshot.publishStatus() != PublishStatus.ON_SHELF) {
             evictProduct(cached.id());
             return null;
         }
@@ -340,24 +379,36 @@ public class ProductViewCache {
     }
 
     private StockSnapshot readSnapshot(Long productId) {
-        String json = redis.opsForValue().get(SNAPSHOT_PREFIX + productId);
-        if (json == null) {
-            return null;
-        }
         try {
-            return objectMapper.readValue(json, StockSnapshot.class);
-        } catch (JsonProcessingException e) {
-            redis.delete(SNAPSHOT_PREFIX + productId);
+            String json = redis.opsForValue().get(SNAPSHOT_PREFIX + productId);
+            if (json == null) {
+                return null;
+            }
+            try {
+                return objectMapper.readValue(json, StockSnapshot.class);
+            } catch (JsonProcessingException e) {
+                deleteQuietly(SNAPSHOT_PREFIX + productId);
+                return null;
+            }
+        } catch (RuntimeException e) {
+            log.warn("读取商品库存快照缓存失败，降级查库，productId={}", productId, e);
             return null;
         }
     }
 
-    private void writeSnapshot(Long productId, StockSnapshot snapshot) {
-        snapshots.put(productId, snapshot);
+    private void writeSnapshotToRedis(Long productId, StockSnapshot snapshot) {
         try {
             redis.opsForValue().set(SNAPSHOT_PREFIX + productId, toJson(snapshot), SNAPSHOT_REDIS_TTL);
         } catch (RuntimeException e) {
             log.warn("写入商品库存快照缓存失败，productId={}", productId, e);
+        }
+    }
+
+    private void deleteQuietly(String key) {
+        try {
+            redis.delete(key);
+        } catch (RuntimeException ignored) {
+            // ignore Redis delete error on fallback
         }
     }
 

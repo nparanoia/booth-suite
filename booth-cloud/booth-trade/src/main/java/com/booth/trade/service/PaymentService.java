@@ -86,7 +86,9 @@ public class PaymentService {
             return "failure";
         }
         PaymentRecord record = ensureRecord(order);
-        if (record.getStatus() == PaymentStatus.SUCCESS) {
+        if (record.getStatus() == PaymentStatus.SUCCESS
+                || record.getStatus() == PaymentStatus.REFUND_REQUIRED
+                || record.getStatus() == PaymentStatus.REFUNDED) {
             return "success";
         }
         if (order.getStatus() == OrderStatus.CLOSED) {
@@ -166,9 +168,11 @@ public class PaymentService {
             return;
         }
         BizException.throwIf(record.getStatus() != PaymentStatus.SUCCESS, TradeErrorCode.PAY_REFUND_INVALID);
+        // MySQL UPDATE SET 从左到右求值，必须先按旧值判断状态，再累加 refund_amount（同时兼容标准 SQL）
         int updated = paymentRecordMapper.update(null, Wrappers.<PaymentRecord>lambdaUpdate()
-                .setSql("refund_amount = refund_amount + {0}, status = CASE WHEN refund_amount + {0} >= amount THEN "
-                        + PaymentStatus.REFUNDED.getCode() + " ELSE status END", amount)
+                .setSql("status = CASE WHEN refund_amount + {0} >= amount THEN "
+                        + PaymentStatus.REFUNDED.getCode()
+                        + " ELSE status END, refund_amount = refund_amount + {0}", amount)
                 .set(PaymentRecord::getRefundTime, LocalDateTime.now())
                 .eq(PaymentRecord::getId, record.getId())
                 .eq(PaymentRecord::getStatus, PaymentStatus.SUCCESS)

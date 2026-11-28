@@ -1,10 +1,12 @@
 package com.booth.trade.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.booth.common.core.exception.BizException;
 import com.booth.common.core.security.RequestSigner;
 import com.booth.trade.entity.PaymentRecord;
+import com.booth.trade.entity.TradeOrder;
 import com.booth.trade.enums.PaymentStatus;
 import com.booth.trade.error.TradeErrorCode;
 import com.booth.trade.mapper.PaymentRecordMapper;
@@ -15,6 +17,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -22,7 +25,9 @@ import java.math.BigDecimal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -33,6 +38,7 @@ import static org.mockito.Mockito.when;
 class PaymentServiceTest {
 
     private PaymentRecordMapper mapper;
+    private OrderLifecycleService lifecycleService;
     private MockPaymentGateway mockGateway;
     private SimpleMeterRegistry meterRegistry;
     private PaymentService service;
@@ -42,6 +48,7 @@ class PaymentServiceTest {
     void setUp() {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), PaymentRecord.class);
         mapper = mock(PaymentRecordMapper.class);
+        lifecycleService = mock(OrderLifecycleService.class);
         mockGateway = spy(new MockPaymentGateway());
         meterRegistry = new SimpleMeterRegistry();
 
@@ -51,7 +58,7 @@ class PaymentServiceTest {
 
         service = new PaymentService(
                 mapper,
-                mock(OrderLifecycleService.class),
+                lifecycleService,
                 mockProvider,
                 alipayProvider,
                 mock(RequestSigner.class),
@@ -112,6 +119,12 @@ class PaymentServiceTest {
 
         service.refundForReturn("ORD-RET-1", 101L, new BigDecimal("40.00"));
 
+        ArgumentCaptor<LambdaUpdateWrapper<PaymentRecord>> captor = ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(mapper).update(isNull(), captor.capture());
+        String sqlSet = captor.getValue().getSqlSet();
+        assertTrue(sqlSet.indexOf("status = CASE") < sqlSet.indexOf("refund_amount = refund_amount +"),
+                "MySQL UPDATE SET 必须先判断旧 refund_amount 再累加，sqlSet=" + sqlSet);
+
         verify(mockGateway).refund("ORD-RET-1", "RET-101", new BigDecimal("40.00"), "售后退货退款#101");
         assertEquals(1.0, meterRegistry.counter("booth.pay.refunded").count());
 
@@ -119,6 +132,29 @@ class PaymentServiceTest {
         BizException over = assertThrows(BizException.class,
                 () -> service.refundForReturn("ORD-RET-1", 102L, new BigDecimal("80.00")));
         assertEquals(TradeErrorCode.PAY_REFUND_INVALID, over.getErrorCode());
+    }
+
+    @Test
+    void handleSuccessShortCircuitsForRefundedAndRefundRequired() {
+        TradeOrder order = new TradeOrder();
+        order.setOrderSn("ORD-FIN-1");
+        order.setPayAmount(new BigDecimal("50.00"));
+        when(lifecycleService.find("ORD-FIN-1")).thenReturn(order);
+
+        for (PaymentStatus terminal : new PaymentStatus[]{PaymentStatus.REFUND_REQUIRED, PaymentStatus.REFUNDED}) {
+            PaymentRecord record = new PaymentRecord();
+            record.setId(30L);
+            record.setOrderSn("ORD-FIN-1");
+            record.setAmount(new BigDecimal("50.00"));
+            record.setStatus(terminal);
+            when(mapper.selectOne(any())).thenReturn(record);
+
+            String result = service.handleSuccess("ORD-FIN-1", new BigDecimal("50.00"), "TRADE_SUCCESS", "ALI-1", 1);
+            assertEquals("success", result);
+        }
+
+        verify(mapper, never()).update(isNull(), any());
+        verify(lifecycleService, never()).markPaid(any(), anyInt());
     }
 
     @Test

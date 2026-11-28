@@ -279,4 +279,22 @@ class WriteActionIdempotencyTest {
         String b = ParamFingerprints.of("APPLY_RETURN", "sn1", 1L, "七天无理由", "x");
         assertEquals(a, b);
     }
+
+    @Test
+    void unexpectedRuntimeExceptionDuringWriteMarksNeedReconcileInsteadOfStuckPending() {
+        ChatResponse prep = harness.orchestrator.chat(MEMBER,
+                new ChatRequest("给订单 " + ORDER + " 申请退货", "unexpected-err"));
+        String ticketId = prep.confirm().ticketId();
+
+        harness.fakeStore.beforeApplyHook = () -> {
+            throw new IllegalStateException("unexpected codec crash");
+        };
+
+        ApiException ex = assertThrows(ApiException.class,
+                () -> harness.orchestrator.confirm(MEMBER, new ConfirmRequest(ticketId)));
+        assertEquals(50202, ex.getCode());
+        assertEquals(WriteActionStatus.NEED_RECONCILE,
+                harness.writeActions.findByTicketId(ticketId).orElseThrow().status());
+        assertEquals(1, harness.writes.pendingReconcileCount());
+    }
 }

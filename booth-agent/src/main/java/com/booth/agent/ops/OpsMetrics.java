@@ -86,6 +86,9 @@ public class OpsMetrics {
                 if (isCancelTool(tool)) {
                     ops.increment(key, trace.errorCode() == null ? "writeCancels" : "writeFails", 1L);
                 }
+                if (isChangeAddressTool(tool)) {
+                    ops.increment(key, trace.errorCode() == null ? "writeAddressChanges" : "writeFails", 1L);
+                }
             }
         }
         if (trace.errorCode() != null && !syntheticWrite) {
@@ -127,6 +130,13 @@ public class OpsMetrics {
                         bucket.writeFails = bucket.writeFails + 1;
                     }
                 }
+                if (isChangeAddressTool(tool)) {
+                    if (trace.errorCode() == null) {
+                        bucket.writeAddressChanges = bucket.writeAddressChanges + 1;
+                    } else {
+                        bucket.writeFails = bucket.writeFails + 1;
+                    }
+                }
             }
         }
         if (trace.errorCode() != null && !syntheticWrite) {
@@ -158,6 +168,7 @@ public class OpsMetrics {
                 case "policyMisses" -> bucket.policyMisses = v;
                 case "writeReturns" -> bucket.writeReturns = v;
                 case "writeCancels" -> bucket.writeCancels = v;
+                case "writeAddressChanges" -> bucket.writeAddressChanges = v;
                 case "writeFails" -> bucket.writeFails = v;
                 case "toolErrors" -> bucket.toolErrors = v;
                 default -> {
@@ -176,6 +187,7 @@ public class OpsMetrics {
         map.put("policyMisses", bucket.policyMisses);
         map.put("writeReturns", bucket.writeReturns);
         map.put("writeCancels", bucket.writeCancels);
+        map.put("writeAddressChanges", bucket.writeAddressChanges);
         map.put("writeFails", bucket.writeFails);
         map.put("toolErrors", bucket.toolErrors);
         map.put("tools", Map.copyOf(bucket.tools));
@@ -228,6 +240,10 @@ public class OpsMetrics {
         return "cancel_order".equals(tool);
     }
 
+    private static boolean isChangeAddressTool(String tool) {
+        return "change_address".equals(tool);
+    }
+
     public static final class DayBucket {
         public String day;
         public int chats;
@@ -237,6 +253,7 @@ public class OpsMetrics {
         public int writeReturns;
         @JsonAlias("confirmCancels")
         public int writeCancels;
+        public int writeAddressChanges;
         @JsonAlias("confirmFails")
         public int writeFails;
         public int toolErrors;

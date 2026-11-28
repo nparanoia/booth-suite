@@ -3,7 +3,7 @@ import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import * as adminApi from '@/api/admin'
 import type { OrderDetail, OrderSummary, PaymentRefundItem } from '@/types/api'
-import { money, orderStatusLabel, specsText } from '@/utils/format'
+import { money, orderStatusLabel, paymentStatusLabel, specsText } from '@/utils/format'
 import { useUiStore } from '@/stores/ui'
 
 const route = useRoute()
@@ -172,7 +172,10 @@ watch(() => route.query.sn, async (sn) => {
 
       <aside v-if="detail" class="admin-card">
         <h2 style="margin:0 0 8px;font-size:1.05rem">{{ detail.orderSn }}</h2>
-        <p><span class="tag warn">{{ orderStatusLabel(detail.status) }}</span></p>
+        <p style="display:flex;gap:8px;flex-wrap:wrap">
+          <span class="tag warn">{{ orderStatusLabel(detail.status) }}</span>
+          <span v-if="detail.paymentStatus" class="tag">{{ paymentStatusLabel(detail.paymentStatus) }}</span>
+        </p>
         <p class="muted">{{ detail.receiverName }} {{ detail.receiverPhone }}</p>
         <p class="muted">
           {{ detail.receiverProvince }}{{ detail.receiverCity }}{{ detail.receiverRegion }}{{ detail.receiverDetailAddress }}

@@ -11,6 +11,7 @@ interface OpsSummary {
   policyMisses: number
   writeReturns: number
   writeCancels: number
+  writeAddressChanges?: number
   writeFails: number
   toolErrors: number
   tools: Record<string, number>
@@ -114,6 +115,7 @@ async function load() {
       { label: '政策拒答', value: body.policyMisses || 0 },
       { label: '写操作·退货', value: body.writeReturns || 0 },
       { label: '写操作·取消', value: body.writeCancels || 0 },
+      { label: '写操作·改地址', value: body.writeAddressChanges || 0 },
       { label: '写操作·失败', value: body.writeFails || 0 },
       { label: '工具错误', value: body.toolErrors || 0 },
     ]
