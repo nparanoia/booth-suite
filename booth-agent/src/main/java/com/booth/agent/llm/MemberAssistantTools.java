@@ -22,6 +22,11 @@ import java.util.Map;
 @Component
 public class MemberAssistantTools {
 
+    public static final String CTX_TOOL_CONTEXT = "boothToolContext";
+    public static final String CTX_GUARD = "boothGuard";
+    public static final String CTX_STEPS = "boothSteps";
+    public static final String CTX_ORDER_SN = "boothOrderSn";
+
     public static final ThreadLocal<ToolContext> CONTEXT = new ThreadLocal<>();
     public static final ThreadLocal<TurnGuard> GUARD = new ThreadLocal<>();
     public static final ThreadLocal<List<StepLog>> STEPS = new ThreadLocal<>();
@@ -34,25 +39,28 @@ public class MemberAssistantTools {
     }
 
     @Tool(description = "查询当前登录会员自己的订单详情与状态")
-    public String query_order(@ToolParam(description = "订单号") String orderSn) {
-        return run(ToolNames.QUERY_ORDER, map("orderSn", orderSn));
+    public String query_order(@ToolParam(description = "订单号") String orderSn,
+                              org.springframework.ai.chat.model.ToolContext aiToolContext) {
+        return run(ToolNames.QUERY_ORDER, map("orderSn", orderSn), aiToolContext);
     }
 
     @Tool(description = "列出当前会员的售后单")
-    public String list_returns() {
-        return run(ToolNames.LIST_RETURNS, Map.of());
+    public String list_returns(org.springframework.ai.chat.model.ToolContext aiToolContext) {
+        return run(ToolNames.LIST_RETURNS, Map.of(), aiToolContext);
     }
 
     @Tool(description = "检索退换货、运费险等店内政策，低于置信会拒答")
-    public String search_policy(@ToolParam(description = "用户政策问题") String question) {
-        return run(ToolNames.SEARCH_POLICY, map("question", question));
+    public String search_policy(@ToolParam(description = "用户政策问题") String question,
+                                org.springframework.ai.chat.model.ToolContext aiToolContext) {
+        return run(ToolNames.SEARCH_POLICY, map("question", question), aiToolContext);
     }
 
     @Tool(description = "核对已完成订单的退货条件并生成退货确认卡（不会直接提交到商城，需用户在确认卡点确认）")
     public String prepare_return(
             @ToolParam(description = "订单号") String orderSn,
             @ToolParam(description = "订单明细 id，多件商品时必填", required = false) Long orderItemId,
-            @ToolParam(description = "退货原因", required = false) String reason) {
+            @ToolParam(description = "退货原因", required = false) String reason,
+            org.springframework.ai.chat.model.ToolContext aiToolContext) {
         Map<String, Object> args = map("orderSn", orderSn);
         if (orderItemId != null) {
             args.put("orderItemId", orderItemId);
@@ -60,12 +68,13 @@ public class MemberAssistantTools {
         if (reason != null && !reason.isBlank()) {
             args.put("reason", reason);
         }
-        return run(ToolNames.PREPARE_RETURN, args);
+        return run(ToolNames.PREPARE_RETURN, args, aiToolContext);
     }
 
     @Tool(description = "核对待付款订单是否可取消并生成确认卡（不会直接提交到商城，需用户在确认卡点确认）")
-    public String prepare_cancel(@ToolParam(description = "订单号") String orderSn) {
-        return run(ToolNames.PREPARE_CANCEL, map("orderSn", orderSn));
+    public String prepare_cancel(@ToolParam(description = "订单号") String orderSn,
+                                 org.springframework.ai.chat.model.ToolContext aiToolContext) {
+        return run(ToolNames.PREPARE_CANCEL, map("orderSn", orderSn), aiToolContext);
     }
 
     @Tool(description = "核对待发货订单收货地址参数并生成确认卡（不会直接提交到商城，需用户在确认卡点确认）")
@@ -76,7 +85,8 @@ public class MemberAssistantTools {
             @ToolParam(description = "详细地址") String receiverDetailAddress,
             @ToolParam(description = "省", required = false) String receiverProvince,
             @ToolParam(description = "市", required = false) String receiverCity,
-            @ToolParam(description = "区县", required = false) String receiverRegion) {
+            @ToolParam(description = "区县", required = false) String receiverRegion,
+            org.springframework.ai.chat.model.ToolContext aiToolContext) {
         Map<String, Object> args = map("orderSn", orderSn);
         args.put("receiverName", receiverName);
         args.put("receiverPhone", receiverPhone);
@@ -90,17 +100,19 @@ public class MemberAssistantTools {
         if (receiverRegion != null) {
             args.put("receiverRegion", receiverRegion);
         }
-        return run(ToolNames.PREPARE_CHANGE_ADDRESS, args);
+        return run(ToolNames.PREPARE_CHANGE_ADDRESS, args, aiToolContext);
     }
 
     @Tool(description = "用户要求人工客服时，返回店主电话与服务时段")
-    public String transfer_human() {
-        return run(ToolNames.TRANSFER_HUMAN, Map.of());
+    public String transfer_human(org.springframework.ai.chat.model.ToolContext aiToolContext) {
+        return run(ToolNames.TRANSFER_HUMAN, Map.of(), aiToolContext);
     }
 
-    private String run(String tool, Map<String, Object> args) {
-        ToolContext context = CONTEXT.get();
-        TurnGuard guard = GUARD.get();
+    @SuppressWarnings("unchecked")
+    private String run(String tool, Map<String, Object> args, org.springframework.ai.chat.model.ToolContext aiToolContext) {
+        Map<String, Object> ctxMap = aiToolContext == null ? null : aiToolContext.getContext();
+        ToolContext context = ctxMap != null && ctxMap.get(CTX_TOOL_CONTEXT) instanceof ToolContext c ? c : CONTEXT.get();
+        TurnGuard guard = ctxMap != null && ctxMap.get(CTX_GUARD) instanceof TurnGuard g ? g : GUARD.get();
         if (context == null || guard == null) {
             return "工具上下文未就绪";
         }
@@ -113,13 +125,15 @@ public class MemberAssistantTools {
                 || ToolNames.PREPARE_CANCEL.equals(tool)
                 || ToolNames.PREPARE_CHANGE_ADDRESS.equals(tool);
         if (needsOrderSn && Args.text(normalized, "orderSn").isBlank()) {
-            String remembered = REMEMBERED_ORDER_SN.get();
+            String remembered = ctxMap != null && ctxMap.get(CTX_ORDER_SN) instanceof String s && !s.isBlank()
+                    ? s : REMEMBERED_ORDER_SN.get();
             if (StringUtils.hasText(remembered)) {
                 normalized.put("orderSn", remembered.trim());
             }
         }
         StepLog step = executor.run(guard, tool, normalized, context);
-        List<StepLog> steps = STEPS.get();
+        List<StepLog> steps = ctxMap != null && ctxMap.get(CTX_STEPS) instanceof List<?> l
+                ? (List<StepLog>) l : STEPS.get();
         if (steps != null) {
             steps.add(step);
         }

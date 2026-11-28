@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class TradeMetrics {
 
+    private final MeterRegistry registry;
     private final Counter ordersPlaced;
     private final Counter ordersFailed;
     private final Counter seckillLimited;
@@ -20,6 +21,7 @@ public class TradeMetrics {
     private final Counter refundCompleted;
 
     public TradeMetrics(MeterRegistry registry) {
+        this.registry = registry;
         this.ordersPlaced = counter(registry, "booth.order.placed", "提交订单成功的次数");
         this.ordersFailed = counter(registry, "booth.order.failed", "提交订单失败的次数");
         this.seckillLimited = Counter.builder("booth.seckill.limited")
@@ -63,6 +65,14 @@ public class TradeMetrics {
 
     public void refundCompleted() {
         refundCompleted.increment();
+    }
+
+    public void mqDeadLettered(String queue) {
+        Counter.builder("booth.mq.dlq")
+                .description("进入死信队列的消息数")
+                .tag("queue", queue == null ? "unknown" : queue)
+                .register(registry)
+                .increment();
     }
 
     private static Counter counter(MeterRegistry registry, String name, String description) {

@@ -19,6 +19,19 @@ interface OpsSummary {
   humanTransferEnabled?: boolean
   humanPhone?: string
   chatRetentionDays?: number
+  pendingReconcile?: number
+}
+
+interface ReconcileRow {
+  id: number
+  ticketId: string
+  action: string
+  orderSn: string
+  orderItemId: number | null
+  attempts: number
+  maxAttempts: number
+  lastError: string | null
+  updatedAt: string
 }
 
 interface TranscriptRow {
@@ -52,6 +65,7 @@ const bars = ref<{ label: string; value: number; height: string }[]>([])
 const chatQuery = ref({ conversationId: '', memberHash: '', orderSn: '' })
 const chats = ref<TranscriptRow[]>([])
 const knowledge = ref<KnowledgeRow[]>([])
+const reconcileList = ref<ReconcileRow[]>([])
 const kbForm = ref({
   source: 'ops-manual.md',
   heading: '',
@@ -108,7 +122,12 @@ async function load() {
       ...i,
       height: `${Math.round((i.value / max) * 100)}%`,
     }))
-    knowledge.value = await agentGet<KnowledgeRow[]>('/app/ops/knowledge', { limit: '50' })
+    const [kbRows, recRows] = await Promise.all([
+      agentGet<KnowledgeRow[]>('/app/ops/knowledge', { limit: '50' }),
+      agentGet<ReconcileRow[]>('/app/ops/reconcile', { limit: '50' }),
+    ])
+    knowledge.value = kbRows
+    reconcileList.value = recRows
   } catch (e) {
     error.value = e instanceof Error ? e.message : '无法连接 booth-agent'
     ui.toast(error.value)
@@ -160,6 +179,24 @@ async function removeKnowledge(source: string) {
   }
 }
 
+async function resolveReconcile(row: ReconcileRow, succeeded: boolean) {
+  const actionText = succeeded ? '核实已生效' : '标记失败核销'
+  if (!window.confirm(`确认对订单 ${row.orderSn}（${row.action}）执行「${actionText}」？`)) {
+    return
+  }
+  try {
+    await agentPost(`/app/ops/reconcile/${row.id}/resolve`, {
+      succeeded,
+      resultRef: succeeded ? row.orderSn : null,
+      note: succeeded ? '运营后台核实已生效' : '运营后台核实未生效并关闭',
+    })
+    ui.toast('已处理')
+    await load()
+  } catch (e) {
+    ui.toast(e instanceof Error ? e.message : '处理失败')
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -171,6 +208,7 @@ onMounted(load)
       · 写熔断 {{ data?.writeCircuitOpen ? '开' : '关' }}
       · 改地址 {{ data?.changeAddressEnabled ? '开' : '关' }}
       · 转人工 {{ data?.humanTransferEnabled ? '开' : '关' }}
+      · 待核对写操作 {{ data?.pendingReconcile ?? 0 }}
     </p>
     <div class="admin-toolbar">
       <button class="btn" type="button" @click="load">刷新</button>
@@ -262,6 +300,33 @@ onMounted(load)
               <td><button class="btn ghost" type="button" @click="removeKnowledge(k.source)">删 source</button></td>
             </tr>
             <tr v-if="!knowledge.length"><td colspan="5" class="muted">暂无自定义知识</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="admin-card" style="margin-top:14px">
+        <h2 style="margin:0 0 12px;font-size:1rem">待核对写操作（超时人工核销）</h2>
+        <table class="admin-table">
+          <thead>
+            <tr><th>动作</th><th>订单号</th><th>尝试次数</th><th>最近错误</th><th>更新时间</th><th></th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="rec in reconcileList" :key="rec.id">
+              <td>{{ rec.action }}</td>
+              <td>{{ rec.orderSn }}</td>
+              <td>{{ rec.attempts }}/{{ rec.maxAttempts }}</td>
+              <td class="muted">{{ rec.lastError || '—' }}</td>
+              <td class="muted">{{ rec.updatedAt }}</td>
+              <td style="white-space:nowrap">
+                <button class="btn" type="button" style="padding:4px 8px;margin-right:6px" @click="resolveReconcile(rec, true)">
+                  核实已生效
+                </button>
+                <button class="btn ghost" type="button" style="padding:4px 8px" @click="resolveReconcile(rec, false)">
+                  标记失败核销
+                </button>
+              </td>
+            </tr>
+            <tr v-if="!reconcileList.length"><td colspan="6" class="muted">暂无待核对写操作</td></tr>
           </tbody>
         </table>
       </section>

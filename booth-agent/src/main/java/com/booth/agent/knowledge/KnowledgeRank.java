@@ -70,6 +70,28 @@ public final class KnowledgeRank {
         return Pick.miss();
     }
 
+    public static List<Candidate> pickTopK(List<Candidate> candidates, int phraseMin, double vectorMin, int topK) {
+        Pick primary = pick(candidates, phraseMin, vectorMin);
+        if (!primary.hit()) {
+            return List.of();
+        }
+        int limit = Math.max(1, topK);
+        Candidate first = primary.candidate();
+        List<Candidate> ranked = new ArrayList<>();
+        ranked.add(first);
+        candidates.stream()
+                .filter(c -> c.phraseHits() >= phraseMin || c.cosine() >= vectorMin)
+                .sorted(Comparator.comparingInt(Candidate::phraseHits).reversed()
+                        .thenComparing(Comparator.comparingDouble(Candidate::cosine).reversed()))
+                .filter(c -> !(c.source().equals(first.source()) && c.heading().equals(first.heading())))
+                .forEach(c -> {
+                    if (ranked.size() < limit) {
+                        ranked.add(c);
+                    }
+                });
+        return List.copyOf(ranked);
+    }
+
     public record Candidate(String source, String heading, String content, double cosine, int phraseHits) {
     }
 

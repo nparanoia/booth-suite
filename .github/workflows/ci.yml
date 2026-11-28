@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  booth-cloud:
+    name: booth-cloud (Maven 13 modules)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run booth-cloud tests
+        run: mvn -f booth-cloud/pom.xml -B test
+
+  booth-agent:
+    name: booth-agent (Maven + pgvector)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: booth_agent
+          POSTGRES_USER: booth
+          POSTGRES_PASSWORD: boothagent
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U booth -d booth_agent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run booth-agent tests
+        run: mvn -f booth-agent/pom.xml -B test
+
+  booth-web:
+    name: booth-web (TypeScript + Vite build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: booth-web/package-lock.json
+      - name: Install & Build
+        working-directory: booth-web
+        run: npm ci && npm run build

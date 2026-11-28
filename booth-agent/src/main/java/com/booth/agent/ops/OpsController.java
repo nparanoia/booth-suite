@@ -5,6 +5,7 @@ import com.booth.agent.common.ApiException;
 import com.booth.agent.common.Result;
 import com.booth.agent.config.BoothAgentProperties;
 import com.booth.agent.knowledge.KnowledgeService;
+import com.booth.agent.write.WriteActionRecord;
 import com.booth.agent.write.WriteActionRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -14,6 +15,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -116,6 +118,59 @@ public class OpsController {
         return Result.ok(Map.of("ok", true));
     }
 
+    @Operation(summary = "待核对写操作列表")
+    @GetMapping("/reconcile")
+    public Result<List<Map<String, Object>>> listReconcile(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @RequestParam(defaultValue = "50") int limit) {
+        opsAuthService.requireAdmin(authorization);
+        WriteActionRepository repo = writeActionRepository == null ? null : writeActionRepository.getIfAvailable();
+        if (repo == null) {
+            return Result.ok(List.of());
+        }
+        List<Map<String, Object>> rows = repo.listNeedReconcile(limit).stream()
+                .map(OpsController::toReconcileMap)
+                .toList();
+        return Result.ok(rows);
+    }
+
+    @Operation(summary = "人工核销待核对写操作")
+    @PostMapping("/reconcile/{id}/resolve")
+    public Result<Map<String, Object>> resolveReconcile(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @PathVariable long id,
+            @RequestBody ReconcileResolveRequest body) {
+        opsAuthService.requireAdmin(authorization);
+        if (body == null) {
+            throw new ApiException(400, 40000, "请求体不能为空");
+        }
+        WriteActionRepository repo = writeActionRepository == null ? null : writeActionRepository.getIfAvailable();
+        if (repo == null) {
+            throw new ApiException(503, 50301, "写操作仓储未就绪");
+        }
+        String ref = StringUtils.hasText(body.resultRef()) ? body.resultRef().trim() : "ADMIN_RESOLVED";
+        boolean updated = repo.resolveByAdmin(id, body.succeeded(), ref, body.note());
+        if (!updated) {
+            throw new ApiException(409, 40901, "该记录已处理或不存在");
+        }
+        return Result.ok(Map.of("ok", true));
+    }
+
+    private static Map<String, Object> toReconcileMap(WriteActionRecord record) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", record.id());
+        row.put("ticketId", record.ticketId());
+        row.put("action", record.action());
+        row.put("orderSn", record.orderSn());
+        row.put("orderItemId", record.orderItemId());
+        row.put("attempts", record.attempts());
+        row.put("maxAttempts", record.maxAttempts());
+        row.put("lastError", record.lastError());
+        row.put("createdAt", record.createdAt());
+        row.put("updatedAt", record.updatedAt());
+        return row;
+    }
+
     private static Instant parseInstant(String raw) {
         if (!StringUtils.hasText(raw)) {
             return null;
@@ -129,6 +184,13 @@ public class OpsController {
             String content,
             String validFrom,
             String validTo
+    ) {
+    }
+
+    public record ReconcileResolveRequest(
+            boolean succeeded,
+            String resultRef,
+            String note
     ) {
     }
 }

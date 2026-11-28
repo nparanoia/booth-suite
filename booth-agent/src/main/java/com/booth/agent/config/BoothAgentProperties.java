@@ -18,10 +18,10 @@ public record BoothAgentProperties(
     }
 
     public boolean embeddingModelEnabled() {
-        if (agent == null || agent.llm() == null) {
+        if (agent == null) {
             return false;
         }
-        String apiKey = agent.llm().apiKey();
+        String apiKey = effectiveEmbeddingApiKey();
         if (apiKey == null || apiKey.isBlank()) {
             return false;
         }
@@ -31,6 +31,22 @@ public record BoothAgentProperties(
         }
         String provider = embedding.provider().trim().toLowerCase();
         return "auto".equals(provider) || "openai".equals(provider);
+    }
+
+    public String effectiveEmbeddingBaseUrl() {
+        if (agent != null && agent.embedding() != null
+                && agent.embedding().baseUrl() != null && !agent.embedding().baseUrl().isBlank()) {
+            return agent.embedding().baseUrl().trim();
+        }
+        return agent != null && agent.llm() != null ? agent.llm().baseUrl() : null;
+    }
+
+    public String effectiveEmbeddingApiKey() {
+        if (agent != null && agent.embedding() != null
+                && agent.embedding().apiKey() != null && !agent.embedding().apiKey().isBlank()) {
+            return agent.embedding().apiKey().trim();
+        }
+        return agent != null && agent.llm() != null ? agent.llm().apiKey() : null;
     }
 
     public record Agent(
@@ -81,7 +97,10 @@ public record BoothAgentProperties(
         public record Llm(boolean enabled, String baseUrl, String apiKey, String model) {
         }
 
-        public record Embedding(String provider, String model, int dimensions) {
+        public record Embedding(String provider, String model, int dimensions, String baseUrl, String apiKey) {
+            public Embedding(String provider, String model, int dimensions) {
+                this(provider, model, dimensions, null, null);
+            }
         }
 
         public record Governance(

@@ -52,10 +52,16 @@ booth:
       api-key: ${OPENAI_API_KEY:}
       model: ${OPENAI_CHAT_MODEL:gpt-4o-mini}
     embedding:
-      # auto：有密钥用 openai，否则 ngram。也可强制 ngram / openai
+      # auto：有密钥用 openai，否则 ngram。也可强制 ngram / openai；可独立配 base-url/api-key 避免与对话模型耦合
       provider: ${BOOTH_AGENT_EMBEDDING_PROVIDER:auto}
       model: ${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}
       dimensions: 256
+      base-url: ${OPENAI_EMBEDDING_BASE_URL:}
+      api-key: ${OPENAI_EMBEDDING_API_KEY:}
+    stream:
+      core-pool-size: ${BOOTH_AGENT_STREAM_CORE:8}
+      max-pool-size: ${BOOTH_AGENT_STREAM_MAX:32}
+      queue-capacity: ${BOOTH_AGENT_STREAM_QUEUE:200}
 
 # Spring AI（无真实密钥时用占位 key 仅保证启动；业务上仍走规则降级）
 spring.ai:

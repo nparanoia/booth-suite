@@ -53,7 +53,13 @@ public class SearchPolicyTool implements AgentTool {
                     "知识库里没有足够相关的说明，我不能瞎答。你可以换个问法，或提供订单号让我帮你查业务。",
                     null, List.of());
         }
-        String reply = UntrustedText.policyReply(hit.source(), hit.heading(), hit.content());
-        return new ToolResult(reply, null, List.of(hit.source()));
+        List<KnowledgeService.Hit> hits = hit.hits();
+        String reply = hits != null && !hits.isEmpty()
+                ? UntrustedText.policyReply(hits)
+                : UntrustedText.policyReply(hit.source(), hit.heading(), hit.content());
+        List<String> sources = hits != null && !hits.isEmpty()
+                ? hits.stream().map(KnowledgeService.Hit::source).distinct().toList()
+                : List.of(hit.source());
+        return new ToolResult(reply, null, sources);
     }
 }

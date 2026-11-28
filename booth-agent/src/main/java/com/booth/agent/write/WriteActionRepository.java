@@ -130,4 +130,32 @@ public class WriteActionRepository {
                 "SELECT COUNT(*) FROM write_action_log WHERE status = 'NEED_RECONCILE'", Integer.class);
         return count == null ? 0 : count;
     }
+
+    public List<WriteActionRecord> listNeedReconcile(int limit) {
+        int cap = Math.min(Math.max(limit, 1), 200);
+        return jdbc.query(
+                "SELECT * FROM write_action_log WHERE status = 'NEED_RECONCILE' ORDER BY updated_at DESC LIMIT ?",
+                ROW, cap);
+    }
+
+    public boolean resolveByAdmin(long id, boolean succeeded, String resultRef, String note) {
+        if (succeeded) {
+            int updated = jdbc.update(
+                    """
+                            UPDATE write_action_log
+                            SET status = 'SUCCESS', result_ref = ?, last_error = NULL, updated_at = now()
+                            WHERE id = ? AND status = 'NEED_RECONCILE'
+                            """,
+                    resultRef, id);
+            return updated == 1;
+        }
+        int updated = jdbc.update(
+                """
+                        UPDATE write_action_log
+                        SET status = 'FAILED', last_error = ?, updated_at = now()
+                        WHERE id = ? AND status = 'NEED_RECONCILE'
+                        """,
+                note == null || note.isBlank() ? "管理员人工核销失败" : note.trim(), id);
+        return updated == 1;
+    }
 }

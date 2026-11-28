@@ -2,13 +2,14 @@
 import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import * as adminApi from '@/api/admin'
-import type { OrderDetail, OrderSummary } from '@/types/api'
+import type { OrderDetail, OrderSummary, PaymentRefundItem } from '@/types/api'
 import { money, orderStatusLabel, specsText } from '@/utils/format'
 import { useUiStore } from '@/stores/ui'
 
 const route = useRoute()
 const ui = useUiStore()
 const list = ref<OrderSummary[]>([])
+const refundList = ref<PaymentRefundItem[]>([])
 const status = ref('')
 const orderSn = ref('')
 const loading = ref(false)
@@ -19,13 +20,17 @@ const busy = ref(false)
 async function load() {
   loading.value = true
   try {
-    const page = await adminApi.adminOrders({
-      pageNum: 1,
-      pageSize: 50,
-      status: status.value || undefined,
-      orderSn: orderSn.value.trim() || undefined,
-    })
+    const [page, refunds] = await Promise.all([
+      adminApi.adminOrders({
+        pageNum: 1,
+        pageSize: 50,
+        status: status.value || undefined,
+        orderSn: orderSn.value.trim() || undefined,
+      }),
+      adminApi.adminRefundRequired(),
+    ])
     list.value = page.list || []
+    refundList.value = refunds || []
   } catch (e) {
     ui.toast(e instanceof Error ? e.message : '加载失败')
   } finally {
@@ -76,6 +81,25 @@ async function close() {
   }
 }
 
+async function refund(targetOrderSn: string) {
+  if (!window.confirm(`确认对订单「${targetOrderSn}」执行关闭后到账原路退款？`)) {
+    return
+  }
+  busy.value = true
+  try {
+    await adminApi.adminRefundOrder(targetOrderSn)
+    ui.toast('已完成原路退款')
+    if (detail.value?.orderSn === targetOrderSn) {
+      await openDetail(targetOrderSn)
+    }
+    await load()
+  } catch (e) {
+    ui.toast(e instanceof Error ? e.message : '退款失败')
+  } finally {
+    busy.value = false
+  }
+}
+
 onMounted(async () => {
   if (route.query.sn) orderSn.value = String(route.query.sn)
   await load()
@@ -105,6 +129,28 @@ watch(() => route.query.sn, async (sn) => {
       </select>
       <button class="btn" type="button" @click="load">查询</button>
     </div>
+
+    <section v-if="refundList.length" class="admin-card" style="margin-bottom:14px">
+      <h2 style="margin:0 0 10px;font-size:1rem">关闭后到账待退款（{{ refundList.length }}）</h2>
+      <table class="admin-table">
+        <thead>
+          <tr><th>订单号</th><th>支付金额</th><th>渠道交易号</th><th>到账时间</th><th></th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="r in refundList" :key="r.id">
+            <td>{{ r.orderSn }}</td>
+            <td>¥{{ money(r.amount) }}</td>
+            <td class="muted">{{ r.channelTradeNo || '—' }}</td>
+            <td class="muted">{{ r.notifyTime || '—' }}</td>
+            <td>
+              <button class="btn" type="button" style="padding:4px 10px" :disabled="busy" @click="refund(r.orderSn)">
+                原路退款
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
 
     <div class="layout">
       <div class="admin-card" style="padding:0;overflow:auto">
@@ -151,6 +197,16 @@ watch(() => route.query.sn, async (sn) => {
           @click="close"
         >
           关闭待付款订单
+        </button>
+        <button
+          v-if="detail.paymentStatus === 'REFUND_REQUIRED'"
+          class="btn"
+          type="button"
+          style="margin-top:10px"
+          :disabled="busy"
+          @click="refund(detail.orderSn)"
+        >
+          执行原路退款
         </button>
       </aside>
     </div>

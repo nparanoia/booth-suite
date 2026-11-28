@@ -29,6 +29,7 @@ class OpsAuthServiceTest {
 
         OpsAuthService service = new OpsAuthService(builder, props());
         service.requireAdmin("Bearer adm-token");
+        service.requireAdmin("Bearer adm-token");
         server.verify();
     }
 

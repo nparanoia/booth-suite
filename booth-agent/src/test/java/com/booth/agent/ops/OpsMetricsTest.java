@@ -4,12 +4,21 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.booth.agent.support.InMemoryConfirmStore;
 import com.booth.agent.trace.TurnTrace;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class OpsMetricsTest {
 
@@ -33,5 +42,22 @@ class OpsMetricsTest {
         assertEquals(0, summary.get("writeCancels"));
         assertEquals(1, summary.get("writeFails"));
         assertEquals(2, ((Map<?, ?>) summary.get("tools")).get("search_policy"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void usesRedisAtomicHincrbyWhenRedisPresent() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+        when(redis.opsForHash()).thenReturn(hashOps);
+
+        OpsMetrics metrics = new OpsMetrics(new InMemoryConfirmStore(), new ObjectMapper(), redis);
+        metrics.observe(new TurnTrace("c1", "h", "POLICY", true, List.of("search_policy"),
+                "q", 1, null, Instant.now()));
+
+        verify(hashOps).increment(anyString(), eq("chats"), eq(1L));
+        verify(hashOps).increment(anyString(), eq("policyHits"), eq(1L));
+        verify(hashOps).increment(anyString(), eq("tool:search_policy"), eq(1L));
+        verify(redis).expire(anyString(), any(Duration.class));
     }
 }

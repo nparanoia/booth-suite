@@ -34,21 +34,21 @@ public class AdminAuthService {
     private final LoginRateLimiter loginRateLimiter;
 
     public TokenVO login(LoginRequest request, String ip, String userAgent) {
-        loginRateLimiter.guard("admin", ip);
+        loginRateLimiter.guard("admin", ip, request.username());
         AdminUser admin = adminUserMapper.selectOne(Wrappers.<AdminUser>lambdaQuery()
                 .eq(AdminUser::getUsername, request.username()));
         boolean passwordOk = credentialChecker.matches(request.password(), admin == null ? null : admin.getPassword());
         if (admin == null) {
-            loginRateLimiter.recordFail("admin", ip);
+            loginRateLimiter.recordFail("admin", ip, request.username());
             throw new BizException(UserErrorCode.LOGIN_FAILED);
         }
         if (!passwordOk) {
-            loginRateLimiter.recordFail("admin", ip);
+            loginRateLimiter.recordFail("admin", ip, request.username());
             log(admin.getId(), ip, userAgent, false);
             throw new BizException(UserErrorCode.LOGIN_FAILED);
         }
         if (admin.getStatus() != AccountStatus.ENABLED) {
-            loginRateLimiter.recordFail("admin", ip);
+            loginRateLimiter.recordFail("admin", ip, request.username());
             log(admin.getId(), ip, userAgent, false);
             throw new BizException(UserErrorCode.ADMIN_DISABLED);
         }
@@ -60,7 +60,7 @@ public class AdminAuthService {
                 .set(AdminUser::getLastLoginTime, LocalDateTime.now())
                 .eq(AdminUser::getId, admin.getId()));
         log(admin.getId(), ip, userAgent, true);
-        loginRateLimiter.clear("admin", ip);
+        loginRateLimiter.clear("admin", ip, request.username());
         return new TokenVO(token, StpKit.ADMIN.getTokenTimeout(token));
     }
 

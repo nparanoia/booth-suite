@@ -4,6 +4,7 @@ import type {
   OrderDetail,
   OrderSummary,
   PageResult,
+  PaymentRefundItem,
   ProductDetail,
   ProductListItem,
   TokenVO,
@@ -99,6 +100,14 @@ export function adminShipOrder(orderSn: string, deliveryCompany: string, deliver
 
 export function adminCloseOrder(orderSn: string) {
   return adminPost<void>(`/trade/admin/orders/${orderSn}/close`)
+}
+
+export function adminRefundRequired() {
+  return adminGet<PaymentRefundItem[]>('/trade/admin/orders/refund-required')
+}
+
+export function adminRefundOrder(orderSn: string) {
+  return adminPost<void>(`/trade/admin/orders/${orderSn}/refund`)
 }
 
 export function adminMembers(params?: {

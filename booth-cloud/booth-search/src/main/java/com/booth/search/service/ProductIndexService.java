@@ -142,8 +142,8 @@ public class ProductIndexService {
                 log.info("忽略旧的商品删除，id={}", id);
                 return;
             }
-            if (e.status() == 404 && !SearchIndexNames.ALIAS.equals(index)) {
-                log.info("重建索引已取消，跳过删除 {}", index);
+            if (e.status() == 404) {
+                log.info("索引文档已不存在，忽略删除，index={}，id={}", index, id);
                 return;
             }
             throw e;

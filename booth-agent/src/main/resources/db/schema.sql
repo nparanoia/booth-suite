@@ -6,12 +6,18 @@ CREATE TABLE IF NOT EXISTS knowledge_chunk (
     heading text NOT NULL,
     content text NOT NULL,
     embedding vector(256) NOT NULL,
+    embedder_name text NOT NULL DEFAULT 'ngram',
     valid_from timestamptz,
     valid_to timestamptz
 );
 
+ALTER TABLE knowledge_chunk ADD COLUMN IF NOT EXISTS embedder_name text NOT NULL DEFAULT 'ngram';
+
 CREATE INDEX IF NOT EXISTS knowledge_chunk_embedding_hnsw
     ON knowledge_chunk USING hnsw (embedding vector_cosine_ops);
+
+CREATE INDEX IF NOT EXISTS knowledge_chunk_embedder_idx
+    ON knowledge_chunk (embedder_name, source);
 
 -- 写操作幂等与审计日志：消费确认票后落 PENDING，再调商城；超时标 NEED_RECONCILE，再次确认先查证再决定是否重放
 CREATE TABLE IF NOT EXISTS write_action_log (

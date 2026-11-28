@@ -47,7 +47,7 @@ public class KnowledgeService {
             try (InputStream input = resource.getInputStream()) {
                 String content = new String(input.readAllBytes(), StandardCharsets.UTF_8);
                 List<MarkdownChunker.Chunk> parts = MarkdownChunker.split(name, content);
-                store.deleteSource(name);
+                store.deleteSource(name, embedder.name());
                 for (KnowledgeStore.Row row : toRows(parts)) {
                     store.insert(row);
                 }
@@ -58,26 +58,35 @@ public class KnowledgeService {
     }
 
     public RetrievalResult retrieve(String question) {
+        return retrieve(question, 3);
+    }
+
+    public RetrievalResult retrieve(String question, int topK) {
+        String emb = embedder.name();
         String vector = NgramEmbedder.literal(embedder.embed(question));
         Map<String, KnowledgeRank.Candidate> merged = new LinkedHashMap<>();
-        for (KnowledgeStore.Row row : store.nearest(vector, 8)) {
+        for (KnowledgeStore.Row row : store.nearest(vector, emb, 8)) {
             merged.put(key(row), candidate(question, row, row.cosine()));
         }
         for (String phrase : KnowledgeRank.phrases(question)) {
-            for (KnowledgeStore.Row row : store.containing(phrase, vector)) {
+            for (KnowledgeStore.Row row : store.containing(phrase, vector, emb)) {
                 merged.merge(key(row), candidate(question, row, row.cosine()),
                         (left, right) -> left.cosine() >= right.cosine() ? left : right);
             }
         }
-        KnowledgeRank.Pick pick = KnowledgeRank.pick(
+        List<KnowledgeRank.Candidate> picked = KnowledgeRank.pickTopK(
                 List.copyOf(merged.values()),
                 properties.agent().knowledgeMinScore(),
-                properties.agent().vectorMinScore());
-        if (!pick.hit()) {
+                properties.agent().vectorMinScore(),
+                topK);
+        if (picked.isEmpty()) {
             return RetrievalResult.empty();
         }
-        KnowledgeRank.Candidate chosen = pick.candidate();
-        return new RetrievalResult(true, chosen.source(), chosen.heading(), chosen.content(), chosen.cosine());
+        KnowledgeRank.Candidate primary = picked.get(0);
+        List<Hit> hits = picked.stream()
+                .map(c -> new Hit(c.source(), c.heading(), c.content(), c.cosine()))
+                .toList();
+        return new RetrievalResult(true, primary.source(), primary.heading(), primary.content(), primary.cosine(), hits);
     }
 
     public void add(String source, String heading, String content) {
@@ -89,7 +98,7 @@ public class KnowledgeService {
         float[] vector = embedder.embed(chunk.heading() + "\n" + chunk.content());
         store.insert(new KnowledgeStore.Row(
                 chunk.source(), chunk.heading(), chunk.content(), 0, NgramEmbedder.literal(vector),
-                validFrom, validTo));
+                embedder.name(), validFrom, validTo));
     }
 
     public void removeSource(String source) {
@@ -106,10 +115,12 @@ public class KnowledgeService {
 
     private List<KnowledgeStore.Row> toRows(List<MarkdownChunker.Chunk> chunks) {
         List<KnowledgeStore.Row> rows = new ArrayList<>();
+        String emb = embedder.name();
         for (MarkdownChunker.Chunk chunk : chunks) {
             float[] vector = embedder.embed(chunk.heading() + "\n" + chunk.content());
             rows.add(new KnowledgeStore.Row(
-                    chunk.source(), chunk.heading(), chunk.content(), 0, NgramEmbedder.literal(vector)));
+                    chunk.source(), chunk.heading(), chunk.content(), 0, NgramEmbedder.literal(vector),
+                    emb, null, null));
         }
         return rows;
     }
@@ -127,9 +138,18 @@ public class KnowledgeService {
         return row.source() + "\n" + row.heading();
     }
 
-    public record RetrievalResult(boolean hit, String source, String heading, String content, double score) {
+    public record Hit(String source, String heading, String content, double score) {
+    }
+
+    public record RetrievalResult(boolean hit, String source, String heading, String content, double score,
+                                  List<Hit> hits) {
+        public RetrievalResult(boolean hit, String source, String heading, String content, double score) {
+            this(hit, source, heading, content, score,
+                    hit ? List.of(new Hit(source, heading, content, score)) : List.of());
+        }
+
         public static RetrievalResult empty() {
-            return new RetrievalResult(false, null, null, null, 0);
+            return new RetrievalResult(false, null, null, null, 0, List.of());
         }
     }
 }

@@ -113,9 +113,12 @@ public class ChatOrchestrator {
             return finish(token, conversationId, userText, response, startedNanos);
         }
         String reply = response.reply() == null ? "" : response.reply();
+        boolean alreadyStreamed = response.debug() != null && Boolean.TRUE.equals(response.debug().get("streamedLive"));
         StringBuilder shown = new StringBuilder();
         boolean stopped = run.cancelled();
-        if (!stopped) {
+        if (alreadyStreamed) {
+            shown.append(reply);
+        } else if (!stopped) {
             for (String piece : ReplyChunks.split(reply)) {
                 if (run.cancelled()) {
                     stopped = true;

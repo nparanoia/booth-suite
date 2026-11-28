@@ -64,4 +64,29 @@ class KnowledgeServiceTest {
         assertFalse(knowledge.retrieve("退货政策里的海外仓怎么退").hit());
         assertFalse(knowledge.retrieve("怎么退").hit());
     }
+
+    @Test
+    void isolatesVectorsByEmbedderName() {
+        DriverManagerDataSource ds = new DriverManagerDataSource(
+                TestPg.jdbcUrl(), TestPg.username(), TestPg.password());
+        KnowledgeStore store = new KnowledgeStore(ds);
+        String vectorLiteral = NgramEmbedder.literal(new NgramEmbedder().embed("量子太空船政策"));
+        store.insert(new KnowledgeStore.Row(
+                "alien-space.md", "量子太空船政策", "量子太空船政策专用文本，跨模型隔离校验。", 0,
+                vectorLiteral, "openai:isolated-test", null, null));
+        try {
+            assertFalse(knowledge.retrieve("量子太空船政策").hit());
+        } finally {
+            knowledge.removeSource("alien-space.md");
+        }
+    }
+
+    @Test
+    void topKRetrievesMultipleRelevantSectionsForCompositeQuery() {
+        KnowledgeService.RetrievalResult result = knowledge.retrieve("七天无理由退货和运费险怎么赔");
+        assertTrue(result.hit());
+        assertTrue(result.hits().size() >= 2, "expected multiple hits, got " + result.hits());
+        assertTrue(result.hits().stream().anyMatch(h -> "return-policy.md".equals(h.source())));
+        assertTrue(result.hits().stream().anyMatch(h -> "freight-insurance.md".equals(h.source())));
+    }
 }

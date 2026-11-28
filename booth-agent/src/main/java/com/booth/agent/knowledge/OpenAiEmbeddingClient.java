@@ -33,9 +33,10 @@ public final class OpenAiEmbeddingClient implements TextEmbedder {
 
     @Override
     public float[] embed(String text) {
-        BoothAgentProperties.Agent.Llm llm = properties.agent().llm();
+        String baseUrl = properties.effectiveEmbeddingBaseUrl();
+        String apiKey = properties.effectiveEmbeddingApiKey();
         BoothAgentProperties.Agent.Embedding embedding = properties.agent().embedding();
-        if (llm == null || !StringUtils.hasText(llm.apiKey())) {
+        if (!StringUtils.hasText(apiKey)) {
             throw new IllegalStateException("未配置 embedding 密钥");
         }
         String model = embedding == null || !StringUtils.hasText(embedding.model())
@@ -45,8 +46,8 @@ public final class OpenAiEmbeddingClient implements TextEmbedder {
         body.put("input", text == null ? "" : text);
         body.put("dimensions", TextEmbedder.DIMENSION);
         JsonNode root = restClient.post()
-                .uri(embeddingsUrl(llm.baseUrl()))
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + llm.apiKey().trim())
+                .uri(embeddingsUrl(baseUrl))
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey.trim())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(body)
                 .retrieve()

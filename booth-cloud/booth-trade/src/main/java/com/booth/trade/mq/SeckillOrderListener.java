@@ -5,11 +5,12 @@ import com.rabbitmq.client.Channel;
 import com.booth.trade.service.SeckillPlaceService;
 import com.booth.trade.support.SeckillMq;
 import com.booth.trade.support.SeckillOrderMessage;
-import lombok.RequiredArgsConstructor;
+import com.booth.trade.support.TradeMetrics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.support.AmqpHeaders;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Component;
@@ -19,12 +20,27 @@ import java.nio.charset.StandardCharsets;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class SeckillOrderListener {
 
     private final ObjectMapper objectMapper;
     private final SeckillPlaceService seckillPlaceService;
-    private final RetryTemplate retryTemplate = RetryTemplate.builder().maxAttempts(3).fixedBackoff(200).build();
+    private final TradeMetrics tradeMetrics;
+    private final RetryTemplate retryTemplate;
+
+    @Autowired
+    public SeckillOrderListener(ObjectMapper objectMapper, SeckillPlaceService seckillPlaceService,
+                                TradeMetrics tradeMetrics) {
+        this(objectMapper, seckillPlaceService, tradeMetrics,
+                RetryTemplate.builder().maxAttempts(3).exponentialBackoff(200, 3.0, 2000).build());
+    }
+
+    SeckillOrderListener(ObjectMapper objectMapper, SeckillPlaceService seckillPlaceService,
+                         TradeMetrics tradeMetrics, RetryTemplate retryTemplate) {
+        this.objectMapper = objectMapper;
+        this.seckillPlaceService = seckillPlaceService;
+        this.tradeMetrics = tradeMetrics;
+        this.retryTemplate = retryTemplate;
+    }
 
     @RabbitListener(queues = SeckillMq.QUEUE)
     public void onOrder(Message message, Channel channel, @Header(AmqpHeaders.DELIVERY_TAG) long tag) throws IOException {
@@ -38,6 +54,7 @@ public class SeckillOrderListener {
             channel.basicAck(tag, false);
         } catch (Exception e) {
             log.error("秒杀下单消息失败，进入死信", e);
+            tradeMetrics.mqDeadLettered(SeckillMq.QUEUE);
             channel.basicNack(tag, false, false);
         }
     }

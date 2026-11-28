@@ -171,3 +171,14 @@ export interface OrderDetail {
   createTime: string
   items: OrderItem[]
 }
+
+export interface PaymentRefundItem {
+  id: number
+  orderSn: string
+  amount: number
+  refundAmount: number
+  channelTradeNo: string | null
+  status: string
+  notifyTime: string | null
+  refundTime: string | null
+}

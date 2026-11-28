@@ -1,5 +1,6 @@
 package com.booth.agent.config;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -20,11 +21,14 @@ public class AppConfig {
     }
 
     @Bean(name = "chatStreamExecutor")
-    Executor chatStreamExecutor() {
+    Executor chatStreamExecutor(
+            @Value("${booth.agent.stream.core-pool-size:8}") int corePoolSize,
+            @Value("${booth.agent.stream.max-pool-size:32}") int maxPoolSize,
+            @Value("${booth.agent.stream.queue-capacity:200}") int queueCapacity) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(2);
-        executor.setMaxPoolSize(4);
-        executor.setQueueCapacity(100);
+        executor.setCorePoolSize(corePoolSize);
+        executor.setMaxPoolSize(maxPoolSize);
+        executor.setQueueCapacity(queueCapacity);
         executor.setThreadNamePrefix("booth-agent-stream-");
         executor.initialize();
         return executor;

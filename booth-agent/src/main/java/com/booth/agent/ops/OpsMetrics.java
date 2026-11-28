@@ -5,6 +5,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.booth.agent.confirm.ConfirmStore;
 import com.booth.agent.trace.TurnTrace;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -14,29 +18,83 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 按自然日汇总轨迹计数，供运营面板。存在 ConfirmStore（测试内存 / 运行时 Redis）。
+ * 按自然日汇总轨迹计数，供运营面板。运行时优先用 Redis Hash + HINCRBY 原子计数，单测回落 ConfirmStore。
  */
 @Service
 public class OpsMetrics {
 
     private static final String KEY_PREFIX = "booth:agent:ops:";
+    private static final String HASH_PREFIX = "booth:agent:ops:h:";
+    private static final String TOOL_FIELD_PREFIX = "tool:";
     private static final Duration TTL = Duration.ofDays(14);
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final ConfirmStore store;
     private final ObjectMapper objectMapper;
+    private final StringRedisTemplate redis;
 
     public OpsMetrics(ConfirmStore store, ObjectMapper objectMapper) {
-        this.store = store;
-        this.objectMapper = objectMapper;
+        this(store, objectMapper, (StringRedisTemplate) null);
     }
 
-    public synchronized void observe(TurnTrace trace) {
+    @Autowired
+    public OpsMetrics(ConfirmStore store, ObjectMapper objectMapper, ObjectProvider<StringRedisTemplate> redisProvider) {
+        this(store, objectMapper, redisProvider == null ? null : redisProvider.getIfAvailable());
+    }
+
+    OpsMetrics(ConfirmStore store, ObjectMapper objectMapper, StringRedisTemplate redis) {
+        this.store = store;
+        this.objectMapper = objectMapper;
+        this.redis = redis;
+    }
+
+    public void observe(TurnTrace trace) {
         if (trace == null) {
             return;
         }
         String day = LocalDate.now(ZONE).toString();
-        DayBucket bucket = load(day);
+        if (redis != null) {
+            observeRedis(day, trace);
+            return;
+        }
+        synchronized (this) {
+            DayBucket bucket = load(day);
+            applyTrace(bucket, trace);
+            save(day, bucket);
+        }
+    }
+
+    private void observeRedis(String day, TurnTrace trace) {
+        String key = HASH_PREFIX + day;
+        HashOperations<String, Object, Object> ops = redis.opsForHash();
+        boolean syntheticWrite = isSyntheticWriteTrace(trace);
+        if (!syntheticWrite) {
+            ops.increment(key, "chats", 1L);
+        }
+        if ("POLICY".equals(trace.intent())) {
+            ops.increment(key, trace.retrievalHit() ? "policyHits" : "policyMisses", 1L);
+        }
+        if (trace.tools() != null) {
+            for (String tool : trace.tools()) {
+                if (tool == null || tool.isBlank()) {
+                    continue;
+                }
+                ops.increment(key, TOOL_FIELD_PREFIX + tool, 1L);
+                if (isReturnTool(tool)) {
+                    ops.increment(key, trace.errorCode() == null ? "writeReturns" : "writeFails", 1L);
+                }
+                if (isCancelTool(tool)) {
+                    ops.increment(key, trace.errorCode() == null ? "writeCancels" : "writeFails", 1L);
+                }
+            }
+        }
+        if (trace.errorCode() != null && !syntheticWrite) {
+            ops.increment(key, "toolErrors", 1L);
+        }
+        redis.expire(key, TTL);
+    }
+
+    private static void applyTrace(DayBucket bucket, TurnTrace trace) {
         // recordConfirm 的合成轨迹用 apply_return/cancel_order；对话内工具名是 prepare_*，仍计 chats
         boolean syntheticWrite = isSyntheticWriteTrace(trace);
         if (!syntheticWrite) {
@@ -74,11 +132,39 @@ public class OpsMetrics {
         if (trace.errorCode() != null && !syntheticWrite) {
             bucket.toolErrors = bucket.toolErrors + 1;
         }
-        save(day, bucket);
     }
 
     public DayBucket today() {
-        return load(LocalDate.now(ZONE).toString());
+        String day = LocalDate.now(ZONE).toString();
+        return redis != null ? loadRedis(day) : load(day);
+    }
+
+    private DayBucket loadRedis(String day) {
+        DayBucket bucket = DayBucket.empty(day);
+        Map<Object, Object> entries = redis.opsForHash().entries(HASH_PREFIX + day);
+        if (entries == null || entries.isEmpty()) {
+            return bucket;
+        }
+        for (Map.Entry<Object, Object> entry : entries.entrySet()) {
+            String k = String.valueOf(entry.getKey());
+            int v = Integer.parseInt(String.valueOf(entry.getValue()));
+            if (k.startsWith(TOOL_FIELD_PREFIX)) {
+                bucket.tools.put(k.substring(TOOL_FIELD_PREFIX.length()), v);
+                continue;
+            }
+            switch (k) {
+                case "chats" -> bucket.chats = v;
+                case "policyHits" -> bucket.policyHits = v;
+                case "policyMisses" -> bucket.policyMisses = v;
+                case "writeReturns" -> bucket.writeReturns = v;
+                case "writeCancels" -> bucket.writeCancels = v;
+                case "writeFails" -> bucket.writeFails = v;
+                case "toolErrors" -> bucket.toolErrors = v;
+                default -> {
+                }
+            }
+        }
+        return bucket;
     }
 
     public Map<String, Object> summary() {

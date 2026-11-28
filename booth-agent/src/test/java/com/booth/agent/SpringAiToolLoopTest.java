@@ -1,12 +1,15 @@
 package com.booth.agent;
 
+import com.booth.agent.chat.ChatListener;
 import com.booth.agent.chat.ChatRequest;
 import com.booth.agent.chat.ChatResponse;
+import com.booth.agent.chat.ChatRun;
 import com.booth.agent.chat.ConfirmRequest;
 import com.booth.agent.llm.MemberAssistantTools;
 import com.booth.agent.support.Harness;
 import com.booth.agent.support.Props;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -122,6 +125,112 @@ class SpringAiToolLoopTest {
         assertNull(MemberAssistantTools.REMEMBERED_ORDER_SN.get());
     }
 
+    @Test
+    void streamsRealTokensLiveForMultiToolSynthesisWithoutDuplication() throws Exception {
+        ScriptedSpringAiChatModel chatModel = new ScriptedSpringAiChatModel();
+        chatModel.enqueueToolCall("c1", "query_order", "{\"orderSn\":\"" + ORDER + "\"}");
+        chatModel.enqueueToolCall("c2", "list_returns", "{}");
+        chatModel.enqueueStreamedText(List.of("订单已完成，", "当前暂无售后记录，", "可直接申请退货。"));
+        Harness harness = Harness.withSpringAiModel(Props.llm(), chatModel);
+
+        List<String> tokens = new ArrayList<>();
+        ChatRun run = ChatRun.start("member-a", "sai-stream-multi");
+        ChatResponse response = harness.orchestrator.chat(MEMBER,
+                new ChatRequest("帮我查订单 " + ORDER + " 并看看有没有售后记录", "sai-stream-multi"),
+                run,
+                recordingListener(tokens, new boolean[1]));
+
+        assertEquals(List.of("订单已完成，", "当前暂无售后记录，", "可直接申请退货。"), tokens);
+        assertEquals(Boolean.TRUE, response.debug().get("streamedLive"));
+        assertEquals("订单已完成，当前暂无售后记录，可直接申请退货。", response.reply());
+        assertEquals(2, ((Number) response.debug().get("toolCallCount")).intValue());
+    }
+
+    @Test
+    void singleToolStreamStillProtectsVerifiedFacts() throws Exception {
+        ScriptedSpringAiChatModel chatModel = new ScriptedSpringAiChatModel();
+        chatModel.enqueueToolCall("c1", "query_order", "{\"orderSn\":\"" + ORDER + "\"}");
+        chatModel.enqueueStreamedText(List.of("钱已", "退回"));
+        Harness harness = Harness.withSpringAiModel(Props.llm(), chatModel);
+
+        List<String> tokens = new ArrayList<>();
+        ChatRun run = ChatRun.start("member-a", "sai-stream-single");
+        ChatResponse response = harness.orchestrator.chat(MEMBER,
+                new ChatRequest("查订单 " + ORDER, "sai-stream-single"),
+                run,
+                recordingListener(tokens, new boolean[1]));
+
+        String joined = String.join("", tokens);
+        assertFalse(joined.contains("钱已退回"));
+        assertTrue(joined.contains("已完成"));
+        assertTrue(response.reply().contains("已完成"));
+        assertFalse(response.reply().contains("钱已退回"));
+    }
+
+    @Test
+    void cancellingRunStopsStreamingFurtherChunks() throws Exception {
+        ScriptedSpringAiChatModel chatModel = new ScriptedSpringAiChatModel();
+        chatModel.enqueueStreamedText(List.of("你好，", "这里是", "后续不应发送"));
+        Harness harness = Harness.withSpringAiModel(Props.llm(), chatModel);
+
+        List<String> tokens = new ArrayList<>();
+        boolean[] cancelledFlag = new boolean[1];
+        ChatRun run = ChatRun.start("member-a", "sai-stream-cancel");
+        ChatListener listener = new ChatListener() {
+            @Override
+            public boolean enabled() {
+                return true;
+            }
+
+            @Override
+            public void progress(String text) {
+            }
+
+            @Override
+            public void token(String text) {
+                tokens.add(text);
+                run.cancel();
+            }
+
+            @Override
+            public void cancelled() {
+                cancelledFlag[0] = true;
+            }
+        };
+
+        ChatResponse response = harness.orchestrator.chat(MEMBER,
+                new ChatRequest("你好", "sai-stream-cancel"),
+                run,
+                listener);
+
+        assertEquals(List.of("你好，"), tokens);
+        assertTrue(cancelledFlag[0]);
+        assertEquals("CANCELLED", response.debug().get("stoppedReason"));
+    }
+
+    private static ChatListener recordingListener(List<String> tokens, boolean[] cancelledFlag) {
+        return new ChatListener() {
+            @Override
+            public boolean enabled() {
+                return true;
+            }
+
+            @Override
+            public void progress(String text) {
+            }
+
+            @Override
+            public void token(String text) {
+                tokens.add(text);
+            }
+
+            @Override
+            public void cancelled() {
+                cancelledFlag[0] = true;
+            }
+        };
+    }
+
     private static String extractToolResponseText(List<Message> messages) {
         StringBuilder sb = new StringBuilder();
         for (Message m : messages) {
@@ -138,6 +247,7 @@ class SpringAiToolLoopTest {
 
         private final ToolCallingManager toolCallingManager = ToolCallingManager.builder().build();
         private final Queue<org.springframework.ai.chat.model.ChatResponse> queue = new ArrayDeque<>();
+        private final Queue<List<String>> streamedChunks = new ArrayDeque<>();
         private final List<Prompt> seenPrompts = new ArrayList<>();
         private RuntimeException throwOnCall;
 
@@ -150,6 +260,10 @@ class SpringAiToolLoopTest {
         void enqueueText(String text) {
             queue.add(new org.springframework.ai.chat.model.ChatResponse(
                     List.of(new Generation(new AssistantMessage(text)))));
+        }
+
+        void enqueueStreamedText(List<String> chunks) {
+            streamedChunks.add(chunks);
         }
 
         @Override
@@ -178,6 +292,33 @@ class SpringAiToolLoopTest {
                 return call(new Prompt(result.conversationHistory(), prompt.getOptions()));
             }
             return response;
+        }
+
+        @Override
+        public Flux<org.springframework.ai.chat.model.ChatResponse> stream(Prompt prompt) {
+            seenPrompts.add(prompt);
+            if (throwOnCall != null) {
+                return Flux.error(throwOnCall);
+            }
+            org.springframework.ai.chat.model.ChatResponse next = queue.peek();
+            if (next != null && next.hasToolCalls()
+                    && ToolCallingChatOptions.isInternalToolExecutionEnabled(prompt.getOptions())) {
+                queue.poll();
+                ToolExecutionResult result = toolCallingManager.executeToolCalls(prompt, next);
+                return stream(new Prompt(result.conversationHistory(), prompt.getOptions()));
+            }
+            List<String> chunks = streamedChunks.poll();
+            if (chunks != null) {
+                return Flux.fromIterable(chunks)
+                        .map(c -> new org.springframework.ai.chat.model.ChatResponse(
+                                List.of(new Generation(new AssistantMessage(c)))));
+            }
+            org.springframework.ai.chat.model.ChatResponse single = queue.poll();
+            if (single == null) {
+                single = new org.springframework.ai.chat.model.ChatResponse(
+                        List.of(new Generation(new AssistantMessage(""))));
+            }
+            return Flux.just(single);
         }
     }
 }

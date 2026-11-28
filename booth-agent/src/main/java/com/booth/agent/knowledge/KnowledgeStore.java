@@ -29,11 +29,13 @@ public final class KnowledgeStore {
                     heading text NOT NULL,
                     content text NOT NULL,
                     embedding vector(256) NOT NULL,
+                    embedder_name text NOT NULL DEFAULT 'ngram',
                     valid_from timestamptz,
                     valid_to timestamptz
                 )
                 """);
         try {
+            jdbc.execute("ALTER TABLE knowledge_chunk ADD COLUMN IF NOT EXISTS embedder_name text NOT NULL DEFAULT 'ngram'");
             jdbc.execute("ALTER TABLE knowledge_chunk ADD COLUMN IF NOT EXISTS valid_from timestamptz");
             jdbc.execute("ALTER TABLE knowledge_chunk ADD COLUMN IF NOT EXISTS valid_to timestamptz");
         } catch (RuntimeException ignored) {
@@ -42,6 +44,10 @@ public final class KnowledgeStore {
         jdbc.execute("""
                 CREATE INDEX IF NOT EXISTS knowledge_chunk_embedding_hnsw
                     ON knowledge_chunk USING hnsw (embedding vector_cosine_ops)
+                """);
+        jdbc.execute("""
+                CREATE INDEX IF NOT EXISTS knowledge_chunk_embedder_idx
+                    ON knowledge_chunk (embedder_name, source)
                 """);
     }
 
@@ -60,13 +66,24 @@ public final class KnowledgeStore {
         jdbc.update("DELETE FROM knowledge_chunk WHERE source = ?", source);
     }
 
+    public void deleteSource(String source, String embedderName) {
+        jdbc.update("DELETE FROM knowledge_chunk WHERE source = ? AND embedder_name = ?",
+                source, normalizedEmbedder(embedderName));
+    }
+
     public List<Row> nearest(String vectorLiteral, int limit) {
+        return nearest(vectorLiteral, "ngram", limit);
+    }
+
+    public List<Row> nearest(String vectorLiteral, String embedderName, int limit) {
+        String emb = normalizedEmbedder(embedderName);
         return jdbc.query("""
                 SELECT source, heading, content,
                        1 - (embedding <=> CAST(? AS vector)) AS cosine,
-                       valid_from, valid_to
+                       embedder_name, valid_from, valid_to
                 FROM knowledge_chunk
-                WHERE (valid_from IS NULL OR valid_from <= now())
+                WHERE embedder_name = ?
+                  AND (valid_from IS NULL OR valid_from <= now())
                   AND (valid_to IS NULL OR valid_to >= now())
                 ORDER BY embedding <=> CAST(? AS vector)
                 LIMIT ?
@@ -76,19 +93,26 @@ public final class KnowledgeStore {
                 rs.getString("content"),
                 rs.getDouble("cosine"),
                 null,
+                rs.getString("embedder_name"),
                 toInstant(rs.getTimestamp("valid_from")),
                 toInstant(rs.getTimestamp("valid_to"))
-        ), vectorLiteral, vectorLiteral, limit);
+        ), vectorLiteral, emb, vectorLiteral, limit);
     }
 
     public List<Row> containing(String phrase, String vectorLiteral) {
+        return containing(phrase, vectorLiteral, "ngram");
+    }
+
+    public List<Row> containing(String phrase, String vectorLiteral, String embedderName) {
         String pattern = likePattern(phrase);
+        String emb = normalizedEmbedder(embedderName);
         return jdbc.query("""
                 SELECT source, heading, content,
                        1 - (embedding <=> CAST(? AS vector)) AS cosine,
-                       valid_from, valid_to
+                       embedder_name, valid_from, valid_to
                 FROM knowledge_chunk
-                WHERE (heading LIKE ? ESCAPE '!' OR content LIKE ? ESCAPE '!')
+                WHERE embedder_name = ?
+                  AND (heading LIKE ? ESCAPE '!' OR content LIKE ? ESCAPE '!')
                   AND (valid_from IS NULL OR valid_from <= now())
                   AND (valid_to IS NULL OR valid_to >= now())
                 """, (rs, rowNum) -> new Row(
@@ -97,15 +121,16 @@ public final class KnowledgeStore {
                 rs.getString("content"),
                 rs.getDouble("cosine"),
                 null,
+                rs.getString("embedder_name"),
                 toInstant(rs.getTimestamp("valid_from")),
                 toInstant(rs.getTimestamp("valid_to"))
-        ), vectorLiteral, pattern, pattern);
+        ), vectorLiteral, emb, pattern, pattern);
     }
 
     public List<Map<String, Object>> listAll(int limit) {
         return jdbc.queryForList("""
                 SELECT id, source, heading, left(content, 200) AS content_preview,
-                       valid_from, valid_to
+                       embedder_name, valid_from, valid_to
                 FROM knowledge_chunk
                 ORDER BY id DESC
                 LIMIT ?
@@ -115,12 +140,17 @@ public final class KnowledgeStore {
     private void insertAll(List<Row> rows) {
         for (Row row : rows) {
             jdbc.update("""
-                    INSERT INTO knowledge_chunk (source, heading, content, embedding, valid_from, valid_to)
-                    VALUES (?, ?, ?, CAST(? AS vector), ?, ?)
+                    INSERT INTO knowledge_chunk (source, heading, content, embedding, embedder_name, valid_from, valid_to)
+                    VALUES (?, ?, ?, CAST(? AS vector), ?, ?, ?)
                     """, row.source(), row.heading(), row.content(), row.vectorLiteral(),
+                    normalizedEmbedder(row.embedderName()),
                     row.validFrom() == null ? null : Timestamp.from(row.validFrom()),
                     row.validTo() == null ? null : Timestamp.from(row.validTo()));
         }
+    }
+
+    private static String normalizedEmbedder(String embedderName) {
+        return embedderName == null || embedderName.isBlank() ? "ngram" : embedderName.trim();
     }
 
     private static Instant toInstant(Timestamp timestamp) {
@@ -133,13 +163,18 @@ public final class KnowledgeStore {
     }
 
     public record Row(String source, String heading, String content, double cosine, String vectorLiteral,
-                      Instant validFrom, Instant validTo) {
+                      String embedderName, Instant validFrom, Instant validTo) {
         public Row(String source, String heading, String content, double cosine) {
-            this(source, heading, content, cosine, null, null, null);
+            this(source, heading, content, cosine, null, "ngram", null, null);
         }
 
         public Row(String source, String heading, String content, double cosine, String vectorLiteral) {
-            this(source, heading, content, cosine, vectorLiteral, null, null);
+            this(source, heading, content, cosine, vectorLiteral, "ngram", null, null);
+        }
+
+        public Row(String source, String heading, String content, double cosine, String vectorLiteral,
+                   Instant validFrom, Instant validTo) {
+            this(source, heading, content, cosine, vectorLiteral, "ngram", validFrom, validTo);
         }
     }
 }

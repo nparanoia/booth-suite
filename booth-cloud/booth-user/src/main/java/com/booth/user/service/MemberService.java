@@ -63,20 +63,20 @@ public class MemberService {
     }
 
     public TokenVO login(LoginRequest request, String clientIp) {
-        loginRateLimiter.guard("member", clientIp);
+        loginRateLimiter.guard("member", clientIp, request.username());
         Member member = memberMapper.selectOne(Wrappers.<Member>lambdaQuery()
                 .eq(Member::getUsername, request.username()));
         boolean passwordOk = credentialChecker.matches(request.password(), member == null ? null : member.getPassword());
         if (!passwordOk) {
-            loginRateLimiter.recordFail("member", clientIp);
+            loginRateLimiter.recordFail("member", clientIp, request.username());
             throw new BizException(UserErrorCode.LOGIN_FAILED);
         }
         if (member.getStatus() != AccountStatus.ENABLED) {
-            loginRateLimiter.recordFail("member", clientIp);
+            loginRateLimiter.recordFail("member", clientIp, request.username());
             throw new BizException(UserErrorCode.MEMBER_DISABLED);
         }
         String token = StpKit.MEMBER.createLoginSession(member.getId());
-        loginRateLimiter.clear("member", clientIp);
+        loginRateLimiter.clear("member", clientIp, request.username());
         return new TokenVO(token, StpKit.MEMBER.getTokenTimeout(token));
     }
 

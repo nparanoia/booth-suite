@@ -3,6 +3,7 @@ package com.booth.agent.llm;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.booth.agent.chat.ChatListener;
 import com.booth.agent.chat.ChatRequest;
 import com.booth.agent.chat.ChatResponse;
 import com.booth.agent.chat.ChatViews;
@@ -34,9 +35,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 生产：Spring AI ChatClient + 自动 Tool Calling。
@@ -144,29 +147,69 @@ public class LlmToolLoop {
         messages.add(new UserMessage(request.message()));
         ToolContext context = new ToolContext(token, conversationId, request.message(), run, events);
         TurnGuard guard = executor.newTurn();
-        List<StepLog> steps = new ArrayList<>();
+        List<StepLog> steps = Collections.synchronizedList(new ArrayList<>());
+        String rememberedOrder = memory == null || memory.orderSn() == null ? "" : memory.orderSn();
+        Map<String, Object> aiCtx = Map.of(
+                MemberAssistantTools.CTX_TOOL_CONTEXT, context,
+                MemberAssistantTools.CTX_GUARD, guard,
+                MemberAssistantTools.CTX_STEPS, steps,
+                MemberAssistantTools.CTX_ORDER_SN, rememberedOrder);
         MemberAssistantTools.CONTEXT.set(context);
         MemberAssistantTools.GUARD.set(guard);
         MemberAssistantTools.STEPS.set(steps);
         MemberAssistantTools.REMEMBERED_ORDER_SN.set(memory == null ? null : memory.orderSn());
         try {
-            String content = chatClient.prompt().messages(messages).call().content();
-            if (run != null && run.cancelled()) {
-                return ChatViews.finish("llm", conversationId, steps, null, "CANCELLED");
+            String content;
+            AtomicBoolean streamedLive = new AtomicBoolean(false);
+            if (events instanceof ChatListener listener && listener.enabled()) {
+                StringBuilder contentBuilder = new StringBuilder();
+                chatClient.prompt()
+                        .messages(messages)
+                        .toolContext(aiCtx)
+                        .stream()
+                        .content()
+                        .takeWhile(chunk -> run == null || !run.cancelled())
+                        .doOnNext(chunk -> {
+                            if (chunk == null || chunk.isEmpty()) {
+                                return;
+                            }
+                            contentBuilder.append(chunk);
+                            if (canStreamModelText(steps, decision)) {
+                                listener.token(chunk);
+                                streamedLive.set(true);
+                            }
+                        })
+                        .blockLast();
+                content = contentBuilder.toString();
+            } else {
+                content = chatClient.prompt()
+                        .messages(messages)
+                        .toolContext(aiCtx)
+                        .call()
+                        .content();
             }
-            if (steps.isEmpty() && decision.type() != IntentType.CHITCHAT) {
+            List<StepLog> snapshot = List.copyOf(steps);
+            if (run != null && run.cancelled()) {
+                ChatResponse cancelled = ChatViews.finish("llm", conversationId, snapshot,
+                        streamedLive.get() ? content : null, "CANCELLED");
+                return withStreamedFlag(cancelled, streamedLive.get());
+            }
+            if (snapshot.isEmpty() && decision.type() != IntentType.CHITCHAT) {
                 throw new UseRuleFallback("模型没有为业务问题选择工具");
             }
             String stopped = null;
-            if (!steps.isEmpty()) {
-                StepLog last = steps.get(steps.size() - 1);
+            if (!snapshot.isEmpty()) {
+                StepLog last = snapshot.get(snapshot.size() - 1);
                 if (last.terminal()) {
                     stopped = last.errorKind();
                 } else if (last.confirm() != null) {
                     stopped = "CONFIRM_REQUIRED";
                 }
             }
-            return ChatViews.finish("llm", conversationId, steps, content, stopped);
+            ChatResponse finished = ChatViews.finish("llm", conversationId, snapshot, content, stopped);
+            // 仅当真正向外推送的是模型合成文本时标 streamedLive，避免单工具事实被跳过
+            boolean pushedLive = streamedLive.get() && canStreamModelText(snapshot, decision);
+            return withStreamedFlag(finished, pushedLive);
         } catch (UseRuleFallback | LlmUnavailableException exception) {
             throw exception;
         } catch (RuntimeException exception) {
@@ -177,6 +220,30 @@ public class LlmToolLoop {
             MemberAssistantTools.STEPS.remove();
             MemberAssistantTools.REMEMBERED_ORDER_SN.remove();
         }
+    }
+
+    /** 与 ChatViews.finish 事实保护保持一致：仅闲聊或多工具成功综合且无确认卡时实时直推模型 token。 */
+    private static boolean canStreamModelText(List<StepLog> steps, IntentRouter.IntentDecision decision) {
+        synchronized (steps) {
+            if (steps.isEmpty()) {
+                return decision.type() == IntentType.CHITCHAT;
+            }
+            if (steps.size() == 1) {
+                return false;
+            }
+            StepLog last = steps.get(steps.size() - 1);
+            return last.success() && last.confirm() == null;
+        }
+    }
+
+    private static ChatResponse withStreamedFlag(ChatResponse response, boolean streamedLive) {
+        if (!streamedLive) {
+            return response;
+        }
+        Map<String, Object> debug = new LinkedHashMap<>(response.debug());
+        debug.put("streamedLive", true);
+        return new ChatResponse(response.reply(), response.intent(), response.conversationId(),
+                response.confirm(), response.sources(), debug);
     }
 
     private ChatResponse chatWithLegacy(String token, ChatRequest request, String conversationId,
