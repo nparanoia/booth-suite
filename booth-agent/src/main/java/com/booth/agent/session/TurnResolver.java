@@ -3,12 +3,29 @@ package com.booth.agent.session;
 import com.booth.agent.intent.IntentRouter;
 import com.booth.agent.intent.IntentType;
 
+import java.util.Locale;
+import java.util.Set;
+
 /**
  * 用上一轮槽位与确认态补全这一句。纯函数，不读存储。
  */
 public final class TurnResolver {
 
+    private static final Set<String> TEXT_CONFIRMS = Set.of(
+            "确认", "确定", "好的", "好", "是的", "提交", "确认提交", "ok"
+    );
+
     private TurnResolver() {
+    }
+
+    public static boolean looksLikeTextConfirm(String message) {
+        if (message == null || message.isBlank()) {
+            return false;
+        }
+        String normalized = message.trim()
+                .replaceAll("[。！!，,\\.\\s]+$", "")
+                .toLowerCase(Locale.ROOT);
+        return TEXT_CONFIRMS.contains(normalized);
     }
 
     public static boolean returnFollowUp(String message) {

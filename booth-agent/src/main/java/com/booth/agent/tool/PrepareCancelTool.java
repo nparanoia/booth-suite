@@ -1,26 +1,31 @@
 package com.booth.agent.tool;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.booth.agent.chat.ChatResponse;
 import com.booth.agent.common.ToolErrorKind;
 import com.booth.agent.common.ToolExecutionException;
+import com.booth.agent.config.BoothAgentProperties;
+import com.booth.agent.confirm.ConfirmService;
+import com.booth.agent.confirm.ConfirmTicket;
 import com.booth.agent.store.StoreApi;
-import com.booth.agent.write.DirectWriteResult;
-import com.booth.agent.write.WriteActionService;
+import com.booth.agent.write.WriteActionType;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Map;
 
-/** 待付款订单经 outbox/指纹直接取消。 */
+/** 校验通过后生成取消订单确认卡；真正取消须由用户点击确认卡触发。 */
 @Component
 public class PrepareCancelTool implements AgentTool {
 
     private final StoreApi storeApi;
-    private final WriteActionService writeActions;
+    private final ConfirmService confirmService;
+    private final BoothAgentProperties properties;
 
-    public PrepareCancelTool(StoreApi storeApi, WriteActionService writeActions) {
+    public PrepareCancelTool(StoreApi storeApi, ConfirmService confirmService, BoothAgentProperties properties) {
         this.storeApi = storeApi;
-        this.writeActions = writeActions;
+        this.confirmService = confirmService;
+        this.properties = properties;
     }
 
     @Override
@@ -30,7 +35,7 @@ public class PrepareCancelTool implements AgentTool {
 
     @Override
     public String description() {
-        return "取消当前会员的待付款订单，校验通过后直接提交到商城。";
+        return "核对待付款订单是否可取消并生成确认卡（不会直接提交到商城，需用户在确认卡点确认）。";
     }
 
     @Override
@@ -49,34 +54,46 @@ public class PrepareCancelTool implements AgentTool {
     }
 
     @Override
+    public boolean requiresConfirm() {
+        return true;
+    }
+
+    @Override
     public String validate(Map<String, Object> args) {
         return Args.requireOrderSn(args);
     }
 
     @Override
     public ToolResult execute(ToolContext context, Map<String, Object> args) {
+        if (properties.agent().governance().writeCircuitOpen()) {
+            throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 50301,
+                    "写操作暂时关闭（熔断），请稍后再试或致电店主");
+        }
         String orderSn = Args.text(args, "orderSn");
         JsonNode data = storeApi.getOrder(context.memberToken(), orderSn);
         if (data == null || !data.isObject()) {
             throw ToolExecutionException.booth(ToolErrorKind.REJECTED, 40401, "未查到订单");
         }
-        String status = OrderJson.text(data, "status");
-        if (status == null) {
-            status = data.path("status").asText("");
-        }
-        if (!"WAIT_PAY".equals(status) && !"0".equals(status)) {
+        if (!OrderJson.waitPay(data.get("status"))) {
             throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 30601,
                     "只有待付款订单可以取消，当前状态：" + OrderJson.statusLabel(data.get("status")) + "。");
         }
-        DirectWriteResult written = writeActions.executeDirect(
+        ConfirmTicket ticket = confirmService.create(
                 context.memberToken(),
-                "CANCEL_ORDER",
+                WriteActionType.CANCEL_ORDER.name(),
                 orderSn,
                 null,
                 null,
                 null,
                 context.conversationId()
         );
-        return new ToolResult(written.reply(), null, List.of());
+        String summary = "取消待付款订单 " + orderSn;
+        ChatResponse.ConfirmCard card = new ChatResponse.ConfirmCard(
+                ticket.ticketId(), WriteActionType.CANCEL_ORDER.name(), orderSn, null, null, summary);
+        return new ToolResult(
+                "【取消订单·待确认】" + summary + "。\n请核对无误后点击下方确认卡中的「确认提交」按钮。",
+                card,
+                List.of()
+        );
     }
 }

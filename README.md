@@ -1,6 +1,6 @@
 # Booth Suite
 
-自营电商全链路系统，基于 Spring Cloud 与 Vue 3 构建，集成智能客服 Agent，覆盖商城交易、店主后台与客服能力。
+自营电商全链路系统，基于 Spring Cloud 与 Vue 3 构建，集成智能客服 Agent，覆盖商品浏览、秒杀下单、交易一致性保障、店主后台与智能售后能力。
 
 本地 Docker Compose 即可联调；默认配置仅用于本机演示。
 
@@ -10,18 +10,27 @@
   <img src="assets/admin.png" width="32%" alt="Admin" />
 </p>
 
-## 功能特性
+## 核心工程设计
 
-- **商品浏览与下单**：会员端支持首页、分类、搜索、详情、购物车、结算、订单与个人中心
-- **店主经营后台**：商品 / 订单 / 会员 / 售后管理，并提供客服运营摘要
-- **微服务交易底座**：网关 + 用户 / 商品 / 交易拆分，支持会员与管理员登录及基础 RBAC
-- **支付与售后闭环**：Mock 支付（预留扩展接口），售后流程由交易服务承接
-- **AI 智能回复**：多轮工具调用 + 会话上下文；无密钥时规则选工具，配置 OpenAI 兼容密钥后可由模型选工具
-- **政策知识检索**：基于 pgvector 检索售后 / 物流等政策，回答可带回 sources
-- **对话内办单**：退货、取消待付款、改地址经身份与归属校验后直写商城；参数指纹 + outbox 幂等，带写熔断
-- **流式对话体验**：Web 主路径走 SSE，先推进度事件再推正文
-- **智能转人工**：需要人工时给出店主联系方式完成转接
-- **可插拔扩展**：可选 Elasticsearch 商品搜索，以及 Prometheus / Grafana / Zipkin 观测
+### 1. 交易底座（`booth-cloud`）
+
+- **下单一致性与逆序补偿**：一次性防重 Token（Redis `getAndDelete` 原子消费）+ 实时算价 + 锁优惠券 + 扣积分 + 条件更新防超卖锁库存（`stock - lock_stock >= n`）；任意远程步骤或本地落库失败按相反顺序补偿，并配孤儿锁（5 分钟未落库）、优惠券、积分定时对账任务。
+- **本地消息表（Transactional Outbox）**：订单超时延迟消息、支付/关单/收货事件与业务表同事务落库，注册 `afterCommit` 投递；结合 RabbitMQ Publisher Confirm / Mandatory Return 回调与 CAS 抢占 + 指数退避重试，超过重试上限进入人工/告警终态，消费端失败进死信队列。
+- **秒杀高并发链路**：Redis Lua 脚本原子扣减库存、校验单人限购及 Redis `TIME` 时间窗；MQ 异步落单，支持抢购放弃标记（`abort`）与反向归还令牌；异常走重试与死信，并提供活动库存对账与修复任务。
+- **多级缓存与搜索增量同步**：商品详情使用 Caffeine 本地缓存 + Redis 两级缓存，空值缓存防穿透、随机 TTL 防雪崩，Redis Pub/Sub 广播清理多实例本地缓存；可选通过 Canal 增量同步变更至 Elasticsearch（按时间戳版本防乱序覆盖）。
+- **基础安全与权限**：网关统一入口，会员/管理员使用 Sa-Token 隔离鉴权并支持后台 RBAC；内部 `/inner/**` 接口做请求签名校验。
+
+### 2. 智能客服 Agent（`booth-agent`）
+
+- **写操作确认卡与通道隔离**：`prepare_return` / `prepare_cancel` / `prepare_change_address` 仅校验归属、状态并处理多明细选品，生成一次性 `ticketId` 确认卡；真正修改商城只通过 `POST /app/chat/confirm`（点击确认卡按钮触发，不经过大模型），并对否定句（如「先别取消」）和资格疑问句（如「能退货吗」）做路由防护。
+- **写操作幂等日志（`write_action_log`）与超时查证**：基于一次性 `ticketId` 与 `(order_sn, action)` 进行中部分唯一索引防止并发重复建单；写准备工具不自动超时重试；确认阶段超时标记 `NEED_RECONCILE`，再次确认时先查证商城真实状态再决定是否重放，并支持 `writeCircuitOpen` 写熔断。
+- **受控工具循环与规则降级**：工具白名单、单轮步数上限、相同参数连续失败熔断、共享有界线程池超时控制、Spring AI Tool Calling 异常或业务未调工具时自动降级到规则路由，工具回传与知识片段均经 `UntrustedText` 围栏隔离，防止提示注入越权。
+- **知识检索与取证留痕**：基于 PostgreSQL + pgvector 检索退换货/运费险等政策，支持有效期过滤、低于阈值拒答及来源引用（无密钥默认使用内置 256 维 n-gram 哈希向量，配置 OpenAI 兼容密钥后可切换 Embedding 模型）；Web 主路径走 SSE 先推进度再推正文；对话与工具轨迹双写 `chat_transcript` 与 `confirm_audit` 供后台取证。
+
+### 3. 前端商城与店主后台（`booth-web`）
+
+- **会员端**：首页、分类、搜索、商品详情、购物车、结算、秒杀、订单与个人中心；支持从订单页带单进入客服，在聊天流中展示并确认/取消确认卡与政策来源。
+- **店主后台**：商品、订单、会员、售后管理，以及客服运营摘要、对话取证查询与时效知识库维护。
 
 ## 环境要求
 
@@ -63,28 +72,29 @@ docker compose up -d --build
 booth-cloud/                 # 交易底座（Spring Cloud）
 ├── booth-gateway/           # API 网关
 ├── booth-user/              # 会员 / 管理员 / RBAC
-├── booth-product/           # 商品与库存
-├── booth-trade/             # 订单 / Mock 支付 / 售后
-├── booth-search/            # Elasticsearch 搜索（可选）
+├── booth-product/           # 商品、多级缓存与库存对账
+├── booth-trade/             # 订单、本地消息表、秒杀、Mock 支付与售后
+├── booth-search/            # Elasticsearch + Canal 增量同步（可选）
 ├── booth-common/            # 公共组件
-├── booth-api/               # API 契约
+├── booth-api/               # API 契约与内部签名
 └── deploy/                  # 部署与观测配置
 
 booth-agent/                 # 智能客服
 └── .../agent/
-    ├── chat/                # 对话入口（含 SSE）
-    ├── intent/              # 意图路由
-    ├── llm/                 # 模型与工具循环
-    ├── tool/                # 工具注册与执行
-    ├── knowledge/           # 政策知识库 / 向量检索
-    ├── write/               # 直写、幂等与写熔断
-    ├── session/             # 会话上下文
-    └── store/               # 调用商城网关
+    ├── chat/                # 对话入口（含 SSE 与确认/放弃接口）
+    ├── confirm/             # 确认票生命周期与参数指纹
+    ├── intent/              # 意图路由与否定/疑问防护
+    ├── llm/                 # Spring AI 工具循环与规则降级
+    ├── tool/                # 工具白名单、共享线程池超时与执行控制
+    ├── knowledge/           # pgvector 政策检索
+    ├── write/               # 写操作幂等日志（write_action_log）、查证与熔断
+    ├── session/             # 会话上下文与 10 轮摘要
+    └── store/               # 透传会员令牌调用商城网关
 
 booth-web/                   # 会员端 + 店主后台（Vue 3）
 └── src/
     ├── api/                 # 接口封装
-    ├── views/               # 页面
+    ├── views/               # 页面（含确认卡交互）
     ├── components/          # 组件
     ├── stores/              # 状态
     └── router/              # 路由
@@ -97,7 +107,7 @@ booth-web/                   # 会员端 + 店主后台（Vue 3）
 | 前端 | Vue 3、TypeScript、Vite、Pinia、Vue Router、Axios |
 | 后端框架 | Spring Boot 3、Spring Cloud、Spring Cloud Alibaba（Nacos） |
 | 认证与数据访问 | Sa-Token、MyBatis-Plus、Flyway |
-| 中间件 | MySQL、Redis、RabbitMQ |
+| 中间件 | MySQL、Redis、RabbitMQ、Canal（可选） |
 | 智能客服 | Spring AI（OpenAI 兼容）、PostgreSQL + pgvector、SSE |
 | 可选组件 | Elasticsearch、Prometheus、Grafana、Zipkin |
 | 构建与交付 | Maven、npm、Docker Compose |

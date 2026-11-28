@@ -88,6 +88,14 @@ public class LlmToolLoop {
                 objectMapper, sessionService, properties);
     }
 
+    /** 单测专用（走 Spring AI ChatClient 生产路径）。 */
+    public static LlmToolLoop forSpringAiTests(ChatClient chatClient, ToolExecutor executor, ToolRegistry registry,
+                                               IntentRouter intentRouter, ObjectMapper objectMapper,
+                                               SessionService sessionService, BoothAgentProperties properties) {
+        return new LlmToolLoop(chatClient, null, executor, registry, intentRouter,
+                objectMapper, sessionService, properties);
+    }
+
     public ChatResponse chat(String token, ChatRequest request, String conversationId) {
         return chat(token, request, conversationId, RunSignal.NONE, ToolEvents.QUIET);
     }
@@ -136,17 +144,29 @@ public class LlmToolLoop {
         messages.add(new UserMessage(request.message()));
         ToolContext context = new ToolContext(token, conversationId, request.message(), run, events);
         TurnGuard guard = executor.newTurn();
+        List<StepLog> steps = new ArrayList<>();
         MemberAssistantTools.CONTEXT.set(context);
         MemberAssistantTools.GUARD.set(guard);
+        MemberAssistantTools.STEPS.set(steps);
+        MemberAssistantTools.REMEMBERED_ORDER_SN.set(memory == null ? null : memory.orderSn());
         try {
             String content = chatClient.prompt().messages(messages).call().content();
-            if (!StringUtils.hasText(content) && decision.type() != IntentType.CHITCHAT) {
-                throw new UseRuleFallback("模型没有返回有效回复");
-            }
             if (run != null && run.cancelled()) {
-                return ChatViews.finish("llm", conversationId, List.of(), "已取消。", "CANCELLED");
+                return ChatViews.finish("llm", conversationId, steps, null, "CANCELLED");
             }
-            return ChatViews.finish("llm", conversationId, List.of(), content, null);
+            if (steps.isEmpty() && decision.type() != IntentType.CHITCHAT) {
+                throw new UseRuleFallback("模型没有为业务问题选择工具");
+            }
+            String stopped = null;
+            if (!steps.isEmpty()) {
+                StepLog last = steps.get(steps.size() - 1);
+                if (last.terminal()) {
+                    stopped = last.errorKind();
+                } else if (last.confirm() != null) {
+                    stopped = "CONFIRM_REQUIRED";
+                }
+            }
+            return ChatViews.finish("llm", conversationId, steps, content, stopped);
         } catch (UseRuleFallback | LlmUnavailableException exception) {
             throw exception;
         } catch (RuntimeException exception) {
@@ -154,6 +174,8 @@ public class LlmToolLoop {
         } finally {
             MemberAssistantTools.CONTEXT.remove();
             MemberAssistantTools.GUARD.remove();
+            MemberAssistantTools.STEPS.remove();
+            MemberAssistantTools.REMEMBERED_ORDER_SN.remove();
         }
     }
 
@@ -211,6 +233,9 @@ public class LlmToolLoop {
                 StepLog step = executor.run(guard, call.name(), args, context);
                 steps.add(step);
                 messages.add(ModelMessage.tool(call.id(), wrap(step.reply())));
+                if (step.confirm() != null) {
+                    return ChatViews.finish("llm", conversationId, steps, null, "CONFIRM_REQUIRED");
+                }
                 if (step.terminal()) {
                     return ChatViews.finish("llm", conversationId, steps, null, step.errorKind());
                 }

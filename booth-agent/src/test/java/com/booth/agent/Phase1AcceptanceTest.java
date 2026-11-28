@@ -15,6 +15,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -69,25 +70,34 @@ class Phase1AcceptanceTest {
     }
 
     @Test
-    @DisplayName("申请退货校验通过后直接写商城")
-    void applyReturnWritesDirectly() {
+    @DisplayName("申请退货先出确认卡，点确认后才写商城")
+    void applyReturnGeneratesConfirmCardAndExecutesOnConfirm() {
         ChatResponse response = harness.orchestrator.chat(bearer("member-a"),
                 new ChatRequest("给订单 " + ORDER + " 申请退货", "conv-return"));
 
-        assertNull(response.confirm());
-        assertTrue(response.reply().contains("售后已提交") || response.reply().contains("9001"));
+        assertNotNull(response.confirm());
+        assertEquals("APPLY_RETURN", response.confirm().action());
+        assertEquals(0, harness.fakeStore.applies.get());
+        assertEquals(1, harness.fakeStore.gets.get());
+
+        ChatResponse confirmed = harness.orchestrator.confirm(bearer("member-a"),
+                new ConfirmRequest(response.confirm().ticketId()));
+        assertTrue(confirmed.reply().contains("售后已提交") || confirmed.reply().contains("9001"));
         assertEquals(1, harness.fakeStore.applies.get());
         assertEquals(1001L, ((Number) harness.fakeStore.lastApply.get("orderItemId")).longValue());
         assertEquals("七天无理由", harness.fakeStore.lastApply.get("reason"));
-        assertEquals(1, harness.fakeStore.gets.get());
     }
 
     @Test
-    @DisplayName("废弃确认接口提示改走对话")
-    void confirmEndpointDeprecated() {
-        ChatResponse response = harness.orchestrator.confirm(bearer("member-a"),
-                new ConfirmRequest("any-ticket"));
-        assertTrue(response.reply().contains("直接办理") || response.debug().get("deprecatedConfirm") != null);
+    @DisplayName("确认单与当前登录不一致时拒绝")
+    void confirmRejectsForeignMember() {
+        ChatResponse response = harness.orchestrator.chat(bearer("member-a"),
+                new ChatRequest("给订单 " + ORDER + " 申请退货", "conv-foreign"));
+        assertNotNull(response.confirm());
+        ApiException denied = assertThrows(ApiException.class,
+                () -> harness.orchestrator.confirm(bearer("member-b"),
+                        new ConfirmRequest(response.confirm().ticketId())));
+        assertEquals(40301, denied.getCode());
         assertEquals(0, harness.fakeStore.applies.get());
     }
 
@@ -136,12 +146,16 @@ class Phase1AcceptanceTest {
     }
 
     @Test
-    @DisplayName("取消待付款直接写商城")
-    void cancelWritesDirectly() {
+    @DisplayName("取消待付款先出确认卡，点确认后才写商城")
+    void cancelGeneratesConfirmCardAndExecutesOnConfirm() {
         harness.fakeStore.status = "WAIT_PAY";
-        ChatResponse cancelled = harness.orchestrator.chat(bearer("member-a"),
+        ChatResponse prepared = harness.orchestrator.chat(bearer("member-a"),
                 new ChatRequest("取消订单 " + ORDER, "conv-cancel"));
-        assertNull(cancelled.confirm());
+        assertNotNull(prepared.confirm());
+        assertEquals(0, harness.fakeStore.cancels.get());
+
+        ChatResponse cancelled = harness.orchestrator.confirm(bearer("member-a"),
+                new ConfirmRequest(prepared.confirm().ticketId()));
         assertTrue(cancelled.reply().contains("已取消"));
         assertEquals(1, harness.fakeStore.cancels.get());
     }

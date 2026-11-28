@@ -42,8 +42,12 @@ public final class ChatViews {
         if (last == null) {
             reply = StringUtils.hasText(modelOnlyText) ? modelOnlyText.trim() : CHITCHAT;
         } else {
-            // 多工具时正文优先用模型收束句；无收束句再用最后一步工具回复
-            reply = StringUtils.hasText(modelOnlyText) ? modelOnlyText.trim() : last.reply();
+            // 确认卡、单工具、或失败终态直接展示工具事实，防止模型篡改
+            if (last.confirm() != null || !last.success() || steps.size() == 1 || !StringUtils.hasText(modelOnlyText)) {
+                reply = last.reply();
+            } else {
+                reply = modelOnlyText.trim();
+            }
             confirm = last.confirm();
             sources = mergeSources(steps);
             intent = intentOf(last.name());

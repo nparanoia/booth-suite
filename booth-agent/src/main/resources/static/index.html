@@ -93,6 +93,16 @@
     .user { align-self: flex-end; background: #ccfbf1; }
     .bot { align-self: flex-start; background: #fff; border: 1px solid var(--line); }
     .sys { align-self: center; color: var(--muted); font-size: 0.85rem; }
+    .confirm-box {
+      align-self: flex-start;
+      max-width: 85%;
+      background: #fffbeb;
+      border: 1px solid #f59e0b;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.9rem;
+    }
+    .confirm-actions { display: flex; gap: 8px; margin-top: 8px; }
     .composer {
       display: grid;
       grid-template-columns: 1fr auto auto;
@@ -104,7 +114,7 @@
 <body>
 <main>
   <h1>booth-agent</h1>
-  <p class="sub">演示页：登录商城拿令牌，再跟客服对话（SSE）。退货/取消/改地址在对话内校验后直写，无确认卡。运营数据请走商城后台（需管理员登录）。</p>
+  <p class="sub">演示页：登录商城拿令牌，再跟客服对话（SSE）。退货/取消/改地址需先在确认卡点击确认后再提交商城。运营数据请走商城后台（需管理员登录）。</p>
 
   <section class="panel">
     <div class="row" style="grid-template-columns: 1fr 1fr auto;">
@@ -239,6 +249,9 @@
             addBubble("已取消", "sys");
           } else if (eventName === "done") {
             bot.textContent = payload.reply || body || bot.textContent;
+            if (payload.confirm && payload.confirm.ticketId) {
+              addConfirmCard(payload.confirm);
+            }
             if (payload.sources && payload.sources.length) {
               addBubble("来源：" + payload.sources.join(", "), "sys");
             }
@@ -252,6 +265,61 @@
     } finally {
       document.getElementById("sendBtn").disabled = false;
     }
+  }
+
+  function addConfirmCard(card) {
+    const box = document.createElement("div");
+    box.className = "confirm-box";
+    const title = document.createElement("div");
+    title.textContent = "待确认：" + (card.summary || card.action);
+    const actions = document.createElement("div");
+    actions.className = "confirm-actions";
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.textContent = "确认提交";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "secondary";
+    cancelBtn.textContent = "取消";
+    okBtn.onclick = async () => {
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      try {
+        const res = await fetch(agentBase() + "/app/chat/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.token },
+          body: JSON.stringify({ ticketId: card.ticketId }),
+        });
+        const json = await res.json();
+        if (!res.ok || json.code !== 0) {
+          okBtn.disabled = false;
+          cancelBtn.disabled = false;
+          addBubble("确认失败：" + (json.message || res.status), "sys");
+          return;
+        }
+        addBubble((json.data && json.data.reply) || "已提交", "bot");
+      } catch (e) {
+        okBtn.disabled = false;
+        cancelBtn.disabled = false;
+        addBubble("确认失败：" + e.message, "sys");
+      }
+    };
+    cancelBtn.onclick = async () => {
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      await fetch(agentBase() + "/app/chat/confirm/discard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + state.token },
+        body: JSON.stringify({ ticketId: card.ticketId }),
+      });
+      addBubble("已取消本次操作", "sys");
+    };
+    actions.appendChild(okBtn);
+    actions.appendChild(cancelBtn);
+    box.appendChild(title);
+    box.appendChild(actions);
+    document.getElementById("log").appendChild(box);
+    document.getElementById("log").scrollTop = 999999;
   }
 
   async function cancel() {

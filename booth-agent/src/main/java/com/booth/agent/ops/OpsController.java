@@ -5,8 +5,11 @@ import com.booth.agent.common.ApiException;
 import com.booth.agent.common.Result;
 import com.booth.agent.config.BoothAgentProperties;
 import com.booth.agent.knowledge.KnowledgeService;
+import com.booth.agent.write.WriteActionRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -33,15 +36,18 @@ public class OpsController {
     private final ChatTranscriptRepository transcripts;
     private final KnowledgeService knowledgeService;
     private final BoothAgentProperties properties;
+    private final ObjectProvider<WriteActionRepository> writeActionRepository;
 
+    @Autowired
     public OpsController(OpsMetrics metrics, OpsAuthService opsAuthService,
                          ChatTranscriptRepository transcripts, KnowledgeService knowledgeService,
-                         BoothAgentProperties properties) {
+                         BoothAgentProperties properties, ObjectProvider<WriteActionRepository> writeActionRepository) {
         this.metrics = metrics;
         this.opsAuthService = opsAuthService;
         this.transcripts = transcripts;
         this.knowledgeService = knowledgeService;
         this.properties = properties;
+        this.writeActionRepository = writeActionRepository;
     }
 
     @Operation(summary = "今日客服摘要", description = "需要管理员 Authorization: Bearer {adminToken}，会向商城网关校验身份。")
@@ -55,6 +61,8 @@ public class OpsController {
         body.put("humanTransferEnabled", properties.agent().skills().humanTransferEnabled());
         body.put("humanPhone", properties.agent().support().humanPhone());
         body.put("chatRetentionDays", properties.agent().support().chatRetentionDays());
+        WriteActionRepository repo = writeActionRepository == null ? null : writeActionRepository.getIfAvailable();
+        body.put("pendingReconcile", repo != null ? repo.countNeedReconcile() : 0);
         return Result.ok(body);
     }
 

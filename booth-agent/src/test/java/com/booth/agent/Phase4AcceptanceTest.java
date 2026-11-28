@@ -4,6 +4,7 @@ import com.booth.agent.chat.ChatListener;
 import com.booth.agent.chat.ChatRequest;
 import com.booth.agent.chat.ChatResponse;
 import com.booth.agent.chat.ChatRun;
+import com.booth.agent.chat.ConfirmRequest;
 import com.booth.agent.chat.RunRegistry;
 import com.booth.agent.common.ApiException;
 import com.booth.agent.llm.ModelReply;
@@ -74,7 +75,7 @@ class Phase4AcceptanceTest {
         Recording listener = new Recording();
         ChatRun run = ChatRun.start("member-a", "conv-return");
         listener.onProgress = () -> {
-            if (listener.progress.get(listener.progress.size() - 1).contains("正在提交退货")) {
+            if (listener.progress.get(listener.progress.size() - 1).contains("正在核对退货信息")) {
                 run.cancel();
             }
         };
@@ -82,7 +83,7 @@ class Phase4AcceptanceTest {
         ChatResponse response = harness.orchestrator.chat(bearer(),
                 new ChatRequest("给订单 " + ORDER + " 申请退货", "conv-return"), run, listener);
 
-        assertTrue(listener.progress.contains("正在提交退货"));
+        assertTrue(listener.progress.contains("正在核对退货信息"));
         assertTrue(listener.cancelled);
         assertTrue(response.reply().contains("未提交"));
         assertNull(response.confirm());
@@ -91,15 +92,20 @@ class Phase4AcceptanceTest {
     }
 
     @Test
-    void finishedStreamSubmitsReturn() throws Exception {
+    void finishedStreamEmitsConfirmCard() throws Exception {
         Harness harness = new Harness(Props.rules());
         Recording listener = new Recording();
         ChatResponse response = harness.orchestrator.chat(bearer(),
                 new ChatRequest("给订单 " + ORDER + " 申请退货", "conv-card"),
                 ChatRun.start("member-a", "conv-card"), listener);
-        assertNull(response.confirm());
-        assertTrue(String.join("", listener.tokens).contains("售后已提交")
-                || response.reply().contains("售后已提交"));
+        assertNotNull(response.confirm());
+        assertTrue(String.join("", listener.tokens).contains("待确认")
+                || response.reply().contains("待确认"));
+        assertEquals(0, harness.fakeStore.applies.get());
+
+        ChatResponse confirmed = harness.orchestrator.confirm(bearer(),
+                new ConfirmRequest(response.confirm().ticketId()));
+        assertTrue(confirmed.reply().contains("售后已提交"));
         assertEquals(1, harness.fakeStore.applies.get());
     }
 
@@ -124,7 +130,7 @@ class Phase4AcceptanceTest {
         assertEquals(1, harness.model.calls);
         assertEquals(1, harness.fakeStore.gets.get());
         assertEquals(0, harness.fakeStore.applies.get());
-        assertFalse(listener.progress.contains("正在提交退货"));
+        assertFalse(listener.progress.contains("正在核对退货信息"));
     }
 
     @Test

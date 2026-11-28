@@ -1,12 +1,17 @@
 package com.booth.agent.tool;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.booth.agent.chat.ChatResponse;
 import com.booth.agent.common.ToolErrorKind;
 import com.booth.agent.common.ToolExecutionException;
 import com.booth.agent.config.BoothAgentProperties;
+import com.booth.agent.confirm.ConfirmService;
+import com.booth.agent.confirm.ConfirmTicket;
 import com.booth.agent.store.StoreApi;
-import com.booth.agent.write.DirectWriteResult;
-import com.booth.agent.write.WriteActionService;
+import com.booth.agent.write.ReceiverAddress;
+import com.booth.agent.write.WriteActionType;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -14,19 +19,23 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 待发货订单经 outbox/指纹直接改收货地址。 */
+/** 校验通过后生成改地址确认卡；真正改址须由用户点击确认卡触发。 */
 @Component
 public class PrepareChangeAddressTool implements AgentTool {
 
     private final StoreApi storeApi;
+    private final ConfirmService confirmService;
     private final BoothAgentProperties properties;
-    private final WriteActionService writeActions;
+    private final ObjectMapper objectMapper;
 
-    public PrepareChangeAddressTool(StoreApi storeApi, BoothAgentProperties properties,
-                                    WriteActionService writeActions) {
+    public PrepareChangeAddressTool(StoreApi storeApi,
+                                    ConfirmService confirmService,
+                                    BoothAgentProperties properties,
+                                    ObjectMapper objectMapper) {
         this.storeApi = storeApi;
+        this.confirmService = confirmService;
         this.properties = properties;
-        this.writeActions = writeActions;
+        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -36,20 +45,20 @@ public class PrepareChangeAddressTool implements AgentTool {
 
     @Override
     public String description() {
-        return "修改待发货订单的收货地址，校验通过后直接提交到商城。";
+        return "核对待发货订单的改地址参数并生成确认卡（不会直接提交到商城，需用户在确认卡点确认）。";
     }
 
     @Override
     public Map<String, Object> jsonSchema() {
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("orderSn", Schemas.string("订单号"));
-        properties.put("receiverName", Schemas.string("收货人"));
-        properties.put("receiverPhone", Schemas.string("手机号"));
-        properties.put("receiverProvince", Schemas.string("省"));
-        properties.put("receiverCity", Schemas.string("市"));
-        properties.put("receiverRegion", Schemas.string("区/县"));
-        properties.put("receiverDetailAddress", Schemas.string("详细地址"));
-        return Schemas.object(properties, List.of("orderSn", "receiverName", "receiverPhone", "receiverDetailAddress"));
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("orderSn", Schemas.string("订单号"));
+        props.put("receiverName", Schemas.string("收货人"));
+        props.put("receiverPhone", Schemas.string("手机号"));
+        props.put("receiverProvince", Schemas.string("省"));
+        props.put("receiverCity", Schemas.string("市"));
+        props.put("receiverRegion", Schemas.string("区/县"));
+        props.put("receiverDetailAddress", Schemas.string("详细地址"));
+        return Schemas.object(props, List.of("orderSn", "receiverName", "receiverPhone", "receiverDetailAddress"));
     }
 
     @Override
@@ -60,6 +69,11 @@ public class PrepareChangeAddressTool implements AgentTool {
     @Override
     public boolean readOnly() {
         return false;
+    }
+
+    @Override
+    public boolean requiresConfirm() {
+        return true;
     }
 
     @Override
@@ -85,6 +99,10 @@ public class PrepareChangeAddressTool implements AgentTool {
         if (!properties.agent().skills().changeAddressEnabled()) {
             throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 40010, "改地址技能未开启");
         }
+        if (properties.agent().governance().writeCircuitOpen()) {
+            throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 50301,
+                    "写操作暂时关闭（熔断），请稍后再试或致电店主");
+        }
         String orderSn = Args.text(args, "orderSn");
         JsonNode data = storeApi.getOrder(context.memberToken(), orderSn);
         if (data == null || !data.isObject()) {
@@ -94,23 +112,40 @@ public class PrepareChangeAddressTool implements AgentTool {
             throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 30206,
                     "只有待发货订单可以改地址，当前状态：" + OrderJson.statusLabel(data.get("status")) + "。");
         }
-        String name = Args.text(args, "receiverName");
-        String phone = Args.text(args, "receiverPhone");
-        String province = blank(Args.text(args, "receiverProvince"), "未知省");
-        String city = blank(Args.text(args, "receiverCity"), "未知市");
-        String region = blank(Args.text(args, "receiverRegion"), "未知区");
-        String detail = Args.text(args, "receiverDetailAddress");
-        String packed = name + "|" + phone + "|" + province + "|" + city + "|" + region + "|" + detail;
-        DirectWriteResult written = writeActions.executeDirect(
+        ReceiverAddress address = new ReceiverAddress(
+                Args.text(args, "receiverName"),
+                Args.text(args, "receiverPhone"),
+                blank(Args.text(args, "receiverProvince"), "未知省"),
+                blank(Args.text(args, "receiverCity"), "未知市"),
+                blank(Args.text(args, "receiverRegion"), "未知区"),
+                Args.text(args, "receiverDetailAddress")
+        );
+        String payloadJson = serializeAddress(address);
+        ConfirmTicket ticket = confirmService.create(
                 context.memberToken(),
-                "CHANGE_ADDRESS",
+                WriteActionType.CHANGE_ADDRESS.name(),
                 orderSn,
                 null,
                 null,
-                packed,
+                payloadJson,
                 context.conversationId()
         );
-        return new ToolResult(written.reply(), null, List.of());
+        String summary = "订单 " + orderSn + " 收货地址改为：" + address.displaySummary();
+        ChatResponse.ConfirmCard card = new ChatResponse.ConfirmCard(
+                ticket.ticketId(), WriteActionType.CHANGE_ADDRESS.name(), orderSn, null, null, summary);
+        return new ToolResult(
+                "【改地址·待确认】" + summary + "。\n请核对无误后点击下方确认卡中的「确认提交」按钮。",
+                card,
+                List.of()
+        );
+    }
+
+    private String serializeAddress(ReceiverAddress address) {
+        try {
+            return objectMapper.writeValueAsString(address);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 
     private static String blank(String value, String fallback) {

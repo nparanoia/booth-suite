@@ -3,10 +3,10 @@ package com.booth.agent;
 import com.booth.agent.chat.ChatRequest;
 import com.booth.agent.chat.ChatResponse;
 import com.booth.agent.knowledge.KnowledgeStore;
-import com.booth.agent.knowledge.LocalPg;
 import com.booth.agent.knowledge.NgramEmbedder;
 import com.booth.agent.support.Harness;
 import com.booth.agent.support.Props;
+import com.booth.agent.support.TestPg;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -90,7 +90,7 @@ class Phase2AcceptanceTest {
     void nearestNeighborIsSevenDaySection() throws Exception {
         harness = new Harness(Props.rules());
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
-                LocalPg.JDBC_URL, LocalPg.USER, LocalPg.PASSWORD);
+                TestPg.jdbcUrl(), TestPg.username(), TestPg.password());
         NgramEmbedder embedder = new NgramEmbedder();
         String literal = NgramEmbedder.literal(embedder.embed("七天无理由怎么退"));
         List<KnowledgeStore.Row> nearest = new KnowledgeStore(dataSource).nearest(literal, 1);

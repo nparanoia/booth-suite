@@ -78,7 +78,7 @@ public class RuleChatService {
                     || !address.containsKey("receiverDetailAddress")) {
                 return ChatViews.build("rule", IntentType.CHANGE_ADDRESS.name(), conversationId,
                         "【改地址】订单 " + decision.orderSn()
-                                + " 已关联。请按格式补充：收货人张三 手机13800138000 地址上海市浦东新区xx路1号（提交后直接改址）",
+                                + " 已关联。请按格式补充：收货人张三 手机13800138000 地址上海市浦东新区xx路1号（核对后将生成确认卡供您确认）",
                         null, List.of(), List.of(), null);
             }
             Map<String, Object> args = new LinkedHashMap<>(address);
@@ -88,7 +88,7 @@ public class RuleChatService {
         }
         if (decision.type() == IntentType.AFTER_SALE && decision.orderSn() == null) {
             return ChatViews.build("rule", IntentType.AFTER_SALE.name(), conversationId,
-                    "【售后】请提供订单号，或从订单详情进入客服自动带单。提供后将直接提交售后申请。",
+                    "【售后】请提供订单号，或从订单详情进入客服自动带单。核对后将生成确认卡供您确认。",
                     null, List.of(), List.of(), null);
         }
         String tool = switch (decision.type()) {
@@ -109,6 +109,12 @@ public class RuleChatService {
                 || ToolNames.PREPARE_CANCEL.equals(tool))) {
             args.put("orderSn", decision.orderSn());
         }
+        if (ToolNames.PREPARE_RETURN.equals(tool)) {
+            Long itemId = SlotFiller.extractOrderItemId(request.message());
+            if (itemId != null) {
+                args.put("orderItemId", itemId);
+            }
+        }
         return runTool(token, conversationId, request.message(), run, events, tool, args, decision.type());
     }
 
@@ -119,7 +125,10 @@ public class RuleChatService {
         StepLog step = executor.run(guard, tool, args, context);
         String reply = step.reply();
         String stopped = step.terminal() ? step.errorKind() : null;
+        if (step.confirm() != null && stopped == null) {
+            stopped = "CONFIRM_REQUIRED";
+        }
         return ChatViews.build("rule", intent.name(), conversationId, reply,
-                null, step.sources(), List.of(step), stopped);
+                step.confirm(), step.sources(), List.of(step), stopped);
     }
 }

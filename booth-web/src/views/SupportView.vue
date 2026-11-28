@@ -4,10 +4,13 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   agentErrorMessage,
   cancelChatRun,
+  confirmAgentAction,
+  discardAgentAction,
   postChatStream,
   postChatSync,
   type AgentChatBody,
   type AgentChatPayload,
+  type AgentConfirmCard,
 } from '@/api/agent'
 import { useUserStore } from '@/stores/user'
 import { useUiStore } from '@/stores/ui'
@@ -21,6 +24,9 @@ interface Msg {
   text: string
   sources?: string[]
   sourcesOpen?: boolean
+  confirm?: AgentConfirmCard | null
+  confirmState?: 'pending' | 'submitting' | 'confirmed' | 'discarded' | 'failed'
+  confirmError?: string
 }
 
 const CID_KEY = 'ql_support_cid'
@@ -36,7 +42,7 @@ const streamHint = ref('')
 const messages = ref<Msg[]>([
   {
     role: 'sys',
-    text: `${BRAND} 店内客服：可查订单、问政策、退货/取消/改地址。从订单页进入或点选下方订单可带单。退货/取消/改地址在对话中直接办理（无确认卡）。要人工请点「店主电话」。`,
+    text: `${BRAND} 店内客服：可查订单、问政策、退货/取消/改地址。从订单页进入或点选下方订单可带单。涉及改单会生成确认卡，点击确认后再提交商城。要人工请点「店主电话」。`,
   },
 ])
 const logEl = ref<HTMLElement | null>(null)
@@ -79,6 +85,63 @@ function applyDone(body: AgentChatBody, botIndex: number) {
     text,
     sources: body.sources?.length ? [...body.sources] : undefined,
     sourcesOpen: false,
+    confirm: body.confirm ?? null,
+    confirmState: body.confirm ? 'pending' : undefined,
+  }
+}
+
+function actionTitle(action: string): string {
+  if (action === 'APPLY_RETURN') return '申请退货确认'
+  if (action === 'CANCEL_ORDER') return '取消订单确认'
+  if (action === 'CHANGE_ADDRESS') return '修改地址确认'
+  return '操作确认'
+}
+
+async function confirmCard(m: Msg) {
+  if (!m.confirm || m.confirmState === 'submitting' || m.confirmState === 'confirmed' || m.confirmState === 'discarded') {
+    return
+  }
+  if (!requireLogin()) return
+  m.confirmState = 'submitting'
+  m.confirmError = undefined
+  try {
+    const res = await confirmAgentAction(user.token, m.confirm.ticketId)
+    m.confirmState = 'confirmed'
+    messages.value.push({
+      role: 'bot',
+      text: res.reply || '操作已确认并提交。',
+    })
+  } catch (e) {
+    const msg = agentErrorMessage(e)
+    m.confirmState = 'failed'
+    m.confirmError = msg
+    messages.value.push({
+      role: 'bot',
+      text: `确认失败：${msg}`,
+    })
+  } finally {
+    await scrollBottom()
+  }
+}
+
+async function discardCard(m: Msg) {
+  if (!m.confirm || m.confirmState === 'submitting' || m.confirmState === 'confirmed' || m.confirmState === 'discarded') {
+    return
+  }
+  if (!requireLogin()) return
+  m.confirmState = 'submitting'
+  try {
+    const res = await discardAgentAction(user.token, m.confirm.ticketId)
+    m.confirmState = 'discarded'
+    messages.value.push({
+      role: 'sys',
+      text: res.reply || '已取消本次操作，未提交到商城。',
+    })
+  } catch (e) {
+    m.confirmState = 'failed'
+    m.confirmError = agentErrorMessage(e)
+  } finally {
+    await scrollBottom()
   }
 }
 
@@ -301,6 +364,49 @@ onBeforeUnmount(() => {
       <div ref="logEl" class="log">
         <div v-for="(m, i) in messages" :key="i" class="bubble" :class="m.role">
           <div>{{ m.text }}</div>
+          <div v-if="m.role === 'bot' && m.confirm" class="confirm-card">
+            <div class="confirm-head">
+              <strong>{{ actionTitle(m.confirm.action) }}</strong>
+              <span class="confirm-badge" :class="m.confirmState">
+                {{
+                  m.confirmState === 'confirmed'
+                    ? '已提交'
+                    : m.confirmState === 'discarded'
+                      ? '已取消'
+                      : m.confirmState === 'submitting'
+                        ? '提交中…'
+                        : m.confirmState === 'failed'
+                          ? '需重试'
+                          : '待确认'
+                }}
+              </span>
+            </div>
+            <div class="confirm-meta">
+              <div v-if="m.confirm.summary">{{ m.confirm.summary }}</div>
+              <div>订单号：{{ m.confirm.orderSn }}</div>
+              <div v-if="m.confirm.orderItemId">明细编号：{{ m.confirm.orderItemId }}</div>
+              <div v-if="m.confirm.reason">原因：{{ m.confirm.reason }}</div>
+            </div>
+            <p v-if="m.confirmError" class="confirm-err">{{ m.confirmError }}</p>
+            <div v-if="m.confirmState === 'pending' || m.confirmState === 'failed' || m.confirmState === 'submitting'" class="confirm-actions">
+              <button
+                class="btn"
+                type="button"
+                :disabled="m.confirmState === 'submitting'"
+                @click="confirmCard(m)"
+              >
+                {{ m.confirmState === 'failed' ? '重试确认' : '确认提交' }}
+              </button>
+              <button
+                class="btn ghost"
+                type="button"
+                :disabled="m.confirmState === 'submitting'"
+                @click="discardCard(m)"
+              >
+                取消
+              </button>
+            </div>
+          </div>
           <details
             v-if="m.role === 'bot' && m.sources?.length"
             class="sources"
@@ -389,6 +495,34 @@ h1 { margin: 0; font-size: 1.2rem; }
 .bubble.user { align-self: flex-end; background: #111; color: #fff; }
 .bubble.bot { align-self: flex-start; background: #fff; border: 1px solid var(--line); }
 .bubble.sys { align-self: center; background: transparent; color: #888; font-size: 0.85rem; }
+.confirm-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e5c07b;
+  background: #fffbeb;
+  border-radius: 10px;
+  font-size: 0.88rem;
+}
+.confirm-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.confirm-badge {
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+}
+.confirm-badge.confirmed { background: #dcfce7; color: #166534; }
+.confirm-badge.discarded { background: #f3f4f6; color: #4b5563; }
+.confirm-badge.failed { background: #fee2e2; color: #991b1b; }
+.confirm-meta { display: flex; flex-direction: column; gap: 3px; color: #374151; }
+.confirm-err { margin: 6px 0 0; color: #b91c1c; font-size: 0.82rem; }
+.confirm-actions { display: flex; gap: 8px; margin-top: 10px; }
 .sources {
   margin-top: 8px;
   font-size: 0.82rem;

@@ -116,22 +116,31 @@ class GoldenSetTest {
     }
 
     @Test
-    @DisplayName("申请退货直接写库")
-    void applyReturnWritesDirectly() {
+    @DisplayName("申请退货先出确认卡，点确认才写库")
+    void applyReturnGeneratesConfirmCardAndExecutesOnConfirm() {
         ChatResponse response = chat("给订单 " + ORDER + " 申请退货", "g-prepare");
-        assertNull(response.confirm());
-        assertTrue(response.reply().contains("售后已提交") || response.reply().contains("9001"));
-        assertEquals(1, harness.fakeStore.applies.get());
+        assertNotNull(response.confirm());
+        assertEquals("APPLY_RETURN", response.confirm().action());
+        assertEquals(0, harness.fakeStore.applies.get());
         TurnTrace trace = only("g-prepare");
         assertEquals(List.of("prepare_return"), trace.tools());
         assertNull(trace.errorCode());
+
+        ChatResponse confirmed = harness.orchestrator.confirm(bearer(),
+                new ConfirmRequest(response.confirm().ticketId()));
+        assertTrue(confirmed.reply().contains("售后已提交") || confirmed.reply().contains("9001"));
+        assertEquals(1, harness.fakeStore.applies.get());
     }
 
     @Test
-    @DisplayName("废弃确认接口提示改走对话")
-    void confirmEndpointDeprecated() {
-        ChatResponse response = harness.orchestrator.confirm(bearer(), new ConfirmRequest("any-ticket"));
-        assertTrue(response.reply().contains("直接办理") || response.debug().get("deprecatedConfirm") != null);
+    @DisplayName("别人不能确认我的确认卡")
+    void foreignMemberCannotConfirmTicket() {
+        ChatResponse response = chat("给订单 " + ORDER + " 申请退货", "g-foreign-confirm");
+        assertNotNull(response.confirm());
+        ApiException denied = assertThrows(ApiException.class,
+                () -> harness.orchestrator.confirm("Bearer member-b",
+                        new ConfirmRequest(response.confirm().ticketId())));
+        assertEquals(40301, denied.getCode());
         assertEquals(0, harness.fakeStore.applies.get());
     }
 
@@ -147,14 +156,19 @@ class GoldenSetTest {
     }
 
     @Test
-    @DisplayName("下一句就退这个沿用订单号并直接提交")
+    @DisplayName("下一句就退这个沿用订单号并出确认卡")
     void followUpUsesOrder() {
         chat("查订单 " + ORDER, "g-follow");
-        ChatResponse applied = chat("就退这个", "g-follow");
-        assertNull(applied.confirm());
-        assertEquals(1, harness.fakeStore.applies.get());
+        ChatResponse prepared = chat("就退这个", "g-follow");
+        assertNotNull(prepared.confirm());
+        assertEquals(0, harness.fakeStore.applies.get());
         assertTrue(tools("g-follow").contains("query_order"));
         assertTrue(tools("g-follow").contains("prepare_return"));
+
+        ChatResponse confirmed = harness.orchestrator.confirm(bearer(),
+                new ConfirmRequest(prepared.confirm().ticketId()));
+        assertTrue(confirmed.reply().contains("售后已提交"));
+        assertEquals(1, harness.fakeStore.applies.get());
     }
 
     @Test
@@ -181,14 +195,19 @@ class GoldenSetTest {
     }
 
     @Test
-    @DisplayName("取消待付款直接生效")
-    void cancelWritesDirectly() {
+    @DisplayName("取消待付款先出确认卡，确认后才生效")
+    void cancelGeneratesConfirmCardAndExecutesOnConfirm() {
         harness.fakeStore.status = "WAIT_PAY";
-        ChatResponse cancelled = chat("取消订单 " + ORDER, "g-cancel-order");
-        assertNull(cancelled.confirm());
+        ChatResponse prepared = chat("取消订单 " + ORDER, "g-cancel-order");
+        assertNotNull(prepared.confirm());
+        assertEquals("CANCEL_ORDER", prepared.confirm().action());
+        assertEquals(0, harness.fakeStore.cancels.get());
+        assertTrue(tools("g-cancel-order").contains("prepare_cancel"));
+
+        ChatResponse cancelled = harness.orchestrator.confirm(bearer(),
+                new ConfirmRequest(prepared.confirm().ticketId()));
         assertTrue(cancelled.reply().contains("已取消"));
         assertEquals(1, harness.fakeStore.cancels.get());
-        assertTrue(tools("g-cancel-order").contains("prepare_cancel"));
     }
 
     @Test

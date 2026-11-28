@@ -38,7 +38,8 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile obs
 - 管理员：`admin` / `admin123`（仅本地）
 - 商品种子：演示马克杯（product Flyway）
 - 支付：Mock，并预留扩展接口
-- 客服写操作回调本仓网关；订单归属与状态校验由本仓完成
+- 交易一致性：下单逆序补偿 + 孤儿锁对账；本地消息表 + Publisher Confirm 重投；秒杀 Lua 预扣 + MQ 异步落单 + 对账修复
+- 客服写操作由 `booth-agent` 确认卡触发并回调本仓网关；订单归属与状态校验由本仓完成
 
 ## Security
 

@@ -4,6 +4,7 @@ import com.booth.agent.chat.ChatListener;
 import com.booth.agent.chat.ChatRequest;
 import com.booth.agent.chat.ChatResponse;
 import com.booth.agent.chat.ChatRun;
+import com.booth.agent.chat.ConfirmRequest;
 import com.booth.agent.config.BoothAgentProperties;
 import com.booth.agent.llm.OpenAiCompatibleClient;
 import com.booth.agent.support.DotEnv;
@@ -65,16 +66,15 @@ class LiveFiveMetricsReportTest {
                 List.of("query_order"), r -> r.reply() != null && r.reply().contains("已完成")));
         live.fakeStore.applies.set(0);
         toolCases.add(toolCase(live, "return",
-                "请调用退货工具，直接给订单 " + ORDER + " 申请退货，不要只查询",
+                "请调用退货工具，为订单 " + ORDER + " 生成退货确认卡，不要只查询",
                 "live-t-return",
                 null, r -> toolsOf(live, "live-t-return").contains("prepare_return")
-                        && live.fakeStore.applies.get() >= 1
-                        && (r.reply().contains("售后") || r.reply().contains("9001") || r.reply().contains("提交"))));
+                        && r.confirm() != null
+                        && live.fakeStore.applies.get() == 0));
         live.fakeStore.applies.set(0);
         live.fakeStore.status = "WAIT_PAY";
         toolCases.add(toolCase(live, "cancel", "取消订单 " + ORDER, "live-t-cancel",
-                List.of("prepare_cancel"), r -> live.fakeStore.cancels.get() >= 1
-                        && r.reply() != null && r.reply().contains("取消")));
+                List.of("prepare_cancel"), r -> r.confirm() != null && live.fakeStore.cancels.get() == 0));
         live.fakeStore.status = "COMPLETED";
         live.fakeStore.cancels.set(0);
 
@@ -96,8 +96,10 @@ class LiveFiveMetricsReportTest {
                 new ChatRequest("就退这个", "rule-multi"));
         long ruleMs = (System.nanoTime() - ruleStart) / 1_000_000L;
         int ruleRounds = 2;
-        boolean ruleOk = rules.fakeStore.applies.get() == 1
-                && (ruleReturn.reply().contains("售后") || ruleReturn.reply().contains("9001"));
+        boolean ruleOk = ruleReturn.confirm() != null
+                && rules.orchestrator.confirm(MEMBER, new ConfirmRequest(ruleReturn.confirm().ticketId()))
+                .reply().contains("售后")
+                && rules.fakeStore.applies.get() == 1;
 
         boolean llmOk = false;
         long llmMs = 0;
@@ -111,12 +113,12 @@ class LiveFiveMetricsReportTest {
             String conv = "live-multi-" + trial;
             long llmStart = System.nanoTime();
             ChatResponse multi = live.orchestrator.chat(MEMBER,
-                    new ChatRequest("先查订单 " + ORDER + " 的状态，确认已完成后立刻申请退货", conv));
+                    new ChatRequest("先查订单 " + ORDER + " 的状态，确认已完成后发起退货确认", conv));
             llmMs = (System.nanoTime() - llmStart) / 1_000_000L;
             multiTools = toolsOf(live, conv);
             multiPreview = preview(multi.reply());
             llmOk = multiTools.contains("query_order") && multiTools.contains("prepare_return")
-                    && live.fakeStore.applies.get() >= 1;
+                    && multi.confirm() != null;
         }
         int llmRounds = 1;
         double roundCutPct = ruleOk && llmOk ? round(((ruleRounds - llmRounds) * 100.0) / ruleRounds) : 0;
@@ -236,7 +238,7 @@ class LiveFiveMetricsReportTest {
         fallback.fakeStore.status = "COMPLETED";
         fbCases.add(fallbackCase(fallback, "给订单 " + ORDER + " 申请退货", "fb-return",
                 r -> Boolean.TRUE.equals(r.debug().get("llmFallback"))
-                        && fallback.fakeStore.applies.get() >= 1));
+                        && r.confirm() != null));
         long fbPass = fbCases.stream().filter(c -> Boolean.TRUE.equals(c.get("ok"))).count();
         double fbRate = pct(fbPass, fbCases.size());
         report.put("metric5_fallbackSuccess", Map.of(

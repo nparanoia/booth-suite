@@ -1,10 +1,12 @@
 package com.booth.agent;
 
-import com.booth.agent.knowledge.LocalPg;
+import com.booth.agent.support.TestPg;
 import com.booth.agent.tool.ToolRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.util.List;
 
@@ -17,8 +19,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 })
 class ContextLoadsTest {
 
-    static {
-        LocalPg.ensureStarted();
+    @DynamicPropertySource
+    static void postgresProperties(DynamicPropertyRegistry registry) {
+        TestPg.ensureStarted();
+        registry.add("spring.datasource.url", TestPg::jdbcUrl);
+        registry.add("spring.datasource.username", TestPg::username);
+        registry.add("spring.datasource.password", TestPg::password);
     }
 
     @Autowired

@@ -21,6 +21,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -72,5 +73,29 @@ class ChatStreamEndpointTest {
         if (progress < 0 || token < progress) {
             throw new AssertionError(body);
         }
+    }
+
+    @Test
+    void confirmAndDiscardEndpointsDelegateToOrchestrator() throws Exception {
+        when(chatOrchestrator.confirm(anyString(), any(ConfirmRequest.class)))
+                .thenReturn(new ChatResponse("售后已提交", "AFTER_SALE", "conv-1", null, List.of(), Map.of()));
+        when(chatOrchestrator.discardConfirm(anyString(), any(ConfirmRequest.class)))
+                .thenReturn(new ChatResponse("已取消本次操作", "CHITCHAT", "conv-1", null, List.of(), Map.of("discarded", true)));
+
+        mockMvc.perform(post("/app/chat/confirm")
+                        .header("Authorization", "Bearer member-a")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ticketId\":\"tk-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.reply").value("售后已提交"));
+
+        mockMvc.perform(post("/app/chat/confirm/discard")
+                        .header("Authorization", "Bearer member-a")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ticketId\":\"tk-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.debug.discarded").value(true));
     }
 }

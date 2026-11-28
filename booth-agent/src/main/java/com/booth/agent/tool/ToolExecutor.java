@@ -6,6 +6,7 @@ import com.booth.agent.common.Tokens;
 import com.booth.agent.common.ToolErrorKind;
 import com.booth.agent.common.ToolExecutionException;
 import com.booth.agent.config.BoothAgentProperties;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -16,15 +17,18 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 白名单工具的单次执行，带步数上限和错误分类。
- * 读超时在同一次调用里额外重试，最多 {@code timeoutRetries} 次；
- * 权限、商城业务拒绝、相同参数的再次失败都不再打商城。
+ * 仅只读工具的超时在同一次调用里额外重试，最多 {@code timeoutRetries} 次；
+ * 写准备工具超时、权限、商城业务拒绝、相同参数的再次失败都不再打商城。
  */
 @Slf4j
 @Component
@@ -36,6 +40,7 @@ public class ToolExecutor {
     private final int maxSteps;
     private final int timeoutRetries;
     private final long toolTimeoutMs;
+    private final ExecutorService pool;
 
     public ToolExecutor(ToolRegistry registry, ObjectMapper objectMapper, BoothAgentProperties properties) {
         this.registry = registry;
@@ -44,6 +49,26 @@ public class ToolExecutor {
         this.maxSteps = properties.agent().maxToolSteps();
         this.timeoutRetries = properties.agent().timeoutRetries();
         this.toolTimeoutMs = properties.agent().governance().toolTimeout().toMillis();
+        AtomicInteger seq = new AtomicInteger(1);
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                4,
+                16,
+                60L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(64),
+                r -> {
+                    Thread t = new Thread(r, "tool-budget-" + seq.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                }
+        );
+        executor.allowCoreThreadTimeOut(true);
+        this.pool = executor;
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        pool.shutdownNow();
     }
 
     public TurnGuard newTurn() {
@@ -111,7 +136,8 @@ public class ToolExecutor {
                             ToolMessages.param(exception.getMessage(), terminal));
                 }
                 int retriesUsed = attempts - 1;
-                if (exception.kind() == ToolErrorKind.TIMEOUT && retriesUsed < timeoutRetries && guard.remaining() > 0) {
+                if (tool.readOnly() && exception.kind() == ToolErrorKind.TIMEOUT
+                        && retriesUsed < timeoutRetries && guard.remaining() > 0) {
                     continue;
                 }
                 guard.markFailed(signature);
@@ -122,12 +148,12 @@ public class ToolExecutor {
     }
 
     private ToolResult executeWithBudget(AgentTool tool, ToolContext context, Map<String, Object> args) {
-        ExecutorService pool = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "tool-budget-" + tool.name());
-            t.setDaemon(true);
-            return t;
-        });
-        Future<ToolResult> future = pool.submit(() -> tool.execute(context, args));
+        Future<ToolResult> future;
+        try {
+            future = pool.submit(() -> tool.execute(context, args));
+        } catch (RejectedExecutionException rejected) {
+            throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 50302, "工具执行繁忙，请稍后再试");
+        }
         try {
             return future.get(toolTimeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException timeout) {
@@ -145,8 +171,6 @@ public class ToolExecutor {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw ToolExecutionException.booth(ToolErrorKind.TIMEOUT, 50401, "工具执行被中断");
-        } finally {
-            pool.shutdownNow();
         }
     }
 

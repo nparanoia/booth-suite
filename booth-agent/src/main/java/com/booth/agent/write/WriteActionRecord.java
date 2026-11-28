@@ -11,6 +11,7 @@ public record WriteActionRecord(
         String orderSn,
         Long orderItemId,
         String conversationId,
+        String payloadJson,
         WriteActionStatus status,
         int attempts,
         int maxAttempts,

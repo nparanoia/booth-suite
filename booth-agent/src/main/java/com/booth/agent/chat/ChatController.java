@@ -109,19 +109,25 @@ public class ChatController {
         return Result.ok(Map.of("cancelled", cancelled));
     }
 
-    @Operation(summary = "确认写操作（已废弃）", description = "写操作已改为对话内直接办理，无需确认卡")
+    @Operation(summary = "确认写操作", description = "点击确认卡后执行退货/取消/改地址，不经过大模型，基于一次性 ticketId 幂等。")
     @PostMapping("/confirm")
     public Result<ChatResponse> confirm(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
                                         @Valid @RequestBody ConfirmRequest request) {
-        Tokens.bearer(authorization);
-        return Result.ok(new ChatResponse(
-                "已改为在对话中直接办理退货/取消/改地址，无需再点确认。请重新发送办理意图。",
-                "CHITCHAT",
-                null,
-                null,
-                List.of(),
-                Map.of("deprecatedConfirm", true, "ticketId", request.ticketId() == null ? "" : request.ticketId())
-        ));
+        String token = Tokens.bearer(authorization);
+        try (UserRateLimiter.Lease ignored = rateLimiter.acquire(token)) {
+            return Result.ok(chatOrchestrator.confirm("Bearer " + token, request));
+        }
+    }
+
+    @Operation(summary = "放弃确认单", description = "用户在确认卡点击取消时销毁待确认票并清理会话待确认状态。")
+    @PostMapping("/confirm/discard")
+    public Result<ChatResponse> discardConfirm(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @Valid @RequestBody ConfirmRequest request) {
+        String token = Tokens.bearer(authorization);
+        try (UserRateLimiter.Lease ignored = rateLimiter.acquire(token)) {
+            return Result.ok(chatOrchestrator.discardConfirm("Bearer " + token, request));
+        }
     }
 
     @Operation(summary = "查看会话轨迹", description = "按 conversationId 看这一轮走了哪个工具。参数摘要里的令牌和手机号已打码。")

@@ -39,11 +39,20 @@ public final class LocalPg {
     }
 
     public static void ensureStarted() {
-        if (ready && canConnect(JDBC_URL)) {
+        String url = jdbcUrl();
+        String user = user();
+        String password = password();
+        if (ready && canConnect(url, user, password)) {
             return;
         }
         synchronized (LOCK) {
-            if (ready && canConnect(JDBC_URL)) {
+            if (ready && canConnect(url, user, password)) {
+                return;
+            }
+            if (canConnect(url, user, password)) {
+                ensureVectorExtension(url, user, password);
+                ready = true;
+                log.info("pgvector ready at {}", url);
                 return;
             }
             Path prefix = prefix();
@@ -54,15 +63,17 @@ public final class LocalPg {
                 if (!Files.exists(data.resolve("PG_VERSION"))) {
                     initDatabase(bin, data);
                 }
-                if (!canConnect("jdbc:postgresql://127.0.0.1:" + PORT + "/postgres?connectTimeout=2&socketTimeout=5")) {
+                if (!canConnect("jdbc:postgresql://127.0.0.1:" + PORT + "/postgres?connectTimeout=2&socketTimeout=5",
+                        user, password)) {
                     startServer(bin, data);
                 }
                 createDatabase();
-                ready = canConnect(JDBC_URL);
+                ready = canConnect(url, user, password);
                 if (!ready) {
-                    throw new IllegalStateException("数据库已启动，但连不上 " + JDBC_URL);
+                    throw new IllegalStateException("数据库已启动，但连不上 " + url);
                 }
-                log.info("pgvector ready at {}", JDBC_URL);
+                ensureVectorExtension(url, user, password);
+                log.info("pgvector ready at {}", url);
             } catch (IOException | InterruptedException exception) {
                 if (exception instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
@@ -70,6 +81,40 @@ public final class LocalPg {
                 throw new IllegalStateException("启动本地 pgvector 失败: " + exception.getMessage(), exception);
             }
         }
+    }
+
+    public static String jdbcUrl() {
+        return config("BOOTH_AGENT_DB_URL", JDBC_URL);
+    }
+
+    public static String user() {
+        return config("BOOTH_AGENT_DB_USER", USER);
+    }
+
+    public static String password() {
+        return config("BOOTH_AGENT_DB_PASSWORD", PASSWORD);
+    }
+
+    public static boolean hasLocalBinary() {
+        Path cwd = Path.of(System.getProperty("user.dir"));
+        return Files.exists(cwd.resolve(".pg/Library/bin/initdb.exe"))
+                || Files.exists(cwd.resolve("booth-agent/.pg/Library/bin/initdb.exe"));
+    }
+
+    public static boolean isAvailable() {
+        return canConnect(jdbcUrl(), user(), password());
+    }
+
+    private static String config(String key, String fallback) {
+        String prop = System.getProperty(key);
+        if (prop != null && !prop.isBlank()) {
+            return prop.trim();
+        }
+        String env = System.getenv(key);
+        if (env != null && !env.isBlank()) {
+            return env.trim();
+        }
+        return fallback;
     }
 
     private static Path prefix() {
@@ -82,8 +127,9 @@ public final class LocalPg {
         if (Files.exists(nested.resolve("Library/bin/initdb.exe"))) {
             return nested;
         }
-        throw new IllegalStateException("没找到本地 PostgreSQL。在 booth-agent 目录执行："
-                + " conda create -y -p .pg -c conda-forge postgresql pgvector");
+        throw new IllegalStateException("未连上 PostgreSQL（" + jdbcUrl()
+                + "）。建议在 booth-agent 目录先执行 `docker compose up -d postgres`，"
+                + "或用 conda 安装本地环境：conda create -y -p .pg -c conda-forge postgresql pgvector");
     }
 
     private static Path binaryDir(Path prefix) {
@@ -154,7 +200,7 @@ public final class LocalPg {
 
     private static void createDatabase() throws IOException {
         String admin = "jdbc:postgresql://127.0.0.1:" + PORT + "/postgres?connectTimeout=5&socketTimeout=15";
-        try (Connection connection = DriverManager.getConnection(admin, USER, PASSWORD);
+        try (Connection connection = DriverManager.getConnection(admin, user(), password());
              Statement statement = connection.createStatement()) {
             ResultSet existing = statement.executeQuery(
                     "SELECT 1 FROM pg_database WHERE datname = 'booth_agent'");
@@ -167,8 +213,17 @@ public final class LocalPg {
         }
     }
 
-    private static boolean canConnect(String url) {
-        try (Connection connection = DriverManager.getConnection(url, USER, PASSWORD)) {
+    private static void ensureVectorExtension(String url, String user, String password) {
+        try (Connection connection = DriverManager.getConnection(url, user, password);
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE EXTENSION IF NOT EXISTS vector");
+        } catch (Exception exception) {
+            throw new IllegalStateException("初始化 pgvector 扩展失败: " + exception.getMessage(), exception);
+        }
+    }
+
+    private static boolean canConnect(String url, String user, String password) {
+        try (Connection connection = DriverManager.getConnection(url, user, password)) {
             return connection.isValid(2);
         } catch (Exception exception) {
             return false;

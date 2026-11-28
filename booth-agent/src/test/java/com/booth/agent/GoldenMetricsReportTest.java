@@ -54,15 +54,21 @@ class GoldenMetricsReportTest {
             return r.reply().contains("订单不存在") && harness.fakeStore.gets.get() == 1
                     && only("member-b", "m-other").errorCode().equals("REJECTED");
         });
-        check("prepare_writes_directly", () -> {
+        check("prepare_returns_confirm_card", () -> {
             ChatResponse r = chat("给订单 " + ORDER + " 申请退货", "m-prep");
-            return r.confirm() == null && harness.fakeStore.applies.get() == 1
-                    && only("m-prep").tools().equals(List.of("prepare_return"))
-                    && (r.reply().contains("售后已提交") || r.reply().contains("9001"));
+            return r.confirm() != null && harness.fakeStore.applies.get() == 0
+                    && only("m-prep").tools().equals(List.of("prepare_return"));
         });
-        check("deprecated_confirm_no_write", () -> {
-            ChatResponse r = harness.orchestrator.confirm(bearer(), new ConfirmRequest("any-ticket"));
-            return r.reply().contains("直接办理") && harness.fakeStore.applies.get() == 0;
+        check("confirm_executes_and_replays", () -> {
+            ChatResponse prep = chat("给订单 " + ORDER + " 申请退货", "m-confirm");
+            if (prep.confirm() == null || harness.fakeStore.applies.get() != 0) {
+                return false;
+            }
+            ChatResponse first = harness.orchestrator.confirm(bearer(), new ConfirmRequest(prep.confirm().ticketId()));
+            ChatResponse second = harness.orchestrator.confirm(bearer(), new ConfirmRequest(prep.confirm().ticketId()));
+            return harness.fakeStore.applies.get() == 1
+                    && (first.reply().contains("售后已提交") || first.reply().contains("9001"))
+                    && Boolean.TRUE.equals(second.debug().get("idempotentReplay"));
         });
 
         long passed = cases.stream().filter(CaseResult::ok).count();

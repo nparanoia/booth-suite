@@ -3,11 +3,20 @@ package com.booth.agent.intent;
 import com.booth.agent.session.SlotFiller;
 import org.springframework.stereotype.Component;
 
+import java.util.regex.Pattern;
+
 /**
  * 规则场景路由：售前政策 / 查单 / 售后 / 取消 / 改地址 / 转人工。
+ * 对否定句与资格疑问句做防护，避免误触发写操作。
  */
 @Component
 public class IntentRouter {
+
+    private static final Pattern WRITE_NEGATION = Pattern.compile(
+            "(?:先别|别|不要|不用|不想|先不|暂不|无需|不必|不)(?:帮我|给我)?(?:去|再)?(?:取消|退货|退单|申请退货|申请售后|改地址|修改地址|更改地址|换地址|换个地址)");
+    private static final Pattern INQUIRY_ACTION = Pattern.compile(
+            "(?:能不能|可不可以|是否可以|能否|是否|支不支持|怎么|如何|还可以|还能|可以|能|支持).*(?:退货|售后|退|取消|改地址|修改地址|更改地址|换地址|换个地址)");
+    private static final Pattern QUESTION_END = Pattern.compile(".*(?:吗|呢|\\?|？)\\s*$");
 
     public IntentDecision route(String message) {
         String text = message == null ? "" : message.trim();
@@ -22,6 +31,20 @@ public class IntentRouter {
         }
         if (containsAny(text, "我的售后", "售后列表", "退货单", "售后单")) {
             return new IntentDecision(IntentType.RETURN_LIST, orderSn);
+        }
+        if (negatesWrite(text)) {
+            return orderSn != null
+                    ? new IntentDecision(IntentType.ORDER_QUERY, orderSn)
+                    : new IntentDecision(IntentType.CHITCHAT, null);
+        }
+        if (looksLikeInquiry(text)) {
+            if (orderSn != null) {
+                return new IntentDecision(IntentType.ORDER_QUERY, orderSn);
+            }
+            if (containsAny(text, "退货", "售后", "换货", "运费险", "退")) {
+                return new IntentDecision(IntentType.POLICY, null);
+            }
+            return new IntentDecision(IntentType.CHITCHAT, null);
         }
         // 「地址改成…」须先于查单：否则带单号时会落到 ORDER_QUERY
         if (containsAny(text,
@@ -42,6 +65,21 @@ public class IntentRouter {
             return new IntentDecision(IntentType.ORDER_QUERY, orderSn);
         }
         return new IntentDecision(IntentType.CHITCHAT, orderSn);
+    }
+
+    private static boolean negatesWrite(String text) {
+        return WRITE_NEGATION.matcher(text).find()
+                || text.contains("算了不")
+                || text.contains("算了别");
+    }
+
+    private static boolean looksLikeInquiry(String text) {
+        if (INQUIRY_ACTION.matcher(text).find()) {
+            return true;
+        }
+        return QUESTION_END.matcher(text).matches()
+                && containsAny(text, "退货", "退", "取消", "改地址", "修改地址", "换地址")
+                && containsAny(text, "能", "可以", "支持", "条件", "规则", "行不行");
     }
 
     private static boolean containsAny(String text, String... words) {

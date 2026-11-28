@@ -74,7 +74,7 @@ public class ChatOrchestrator {
         }
 
         ConversationMemory memory = sessionService.load(token, conversationId);
-        if (TurnResolver.returnFollowUp(request.message())) {
+        if (TurnResolver.returnFollowUp(request.message()) || TurnResolver.looksLikeTextConfirm(request.message())) {
             ChatResponse replay = sessionService.replayPending(token, memory);
             if (replay != null) {
                 return publish(token, conversationId, request.message(), active, sink, replay, started);
@@ -100,16 +100,11 @@ public class ChatOrchestrator {
     }
 
     public ChatResponse confirm(String bearerToken, ConfirmRequest request) {
-        // 写操作已改为对话内直接办理；保留接口以免旧客户端 404
-        return new ChatResponse(
-                "已改为在对话中直接办理退货/取消/改地址，无需再点确认。请重新发送办理意图。",
-                "CHITCHAT",
-                null,
-                null,
-                List.of(),
-                Map.of("deprecatedConfirm", true,
-                        "ticketId", request == null || request.ticketId() == null ? "" : request.ticketId())
-        );
+        return writeActionService.confirm(bearerToken, request.ticketId());
+    }
+
+    public ChatResponse discardConfirm(String bearerToken, ConfirmRequest request) {
+        return writeActionService.discard(bearerToken, request.ticketId());
     }
 
     private ChatResponse publish(String token, String conversationId, String userText, ChatRun run,

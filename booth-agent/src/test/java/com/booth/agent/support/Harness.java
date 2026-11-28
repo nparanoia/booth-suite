@@ -10,14 +10,15 @@ import com.booth.agent.chat.ChatOrchestrator;
 import com.booth.agent.chat.EntryOrderBinder;
 import com.booth.agent.chat.RuleChatService;
 import com.booth.agent.config.BoothAgentProperties;
+import com.booth.agent.config.SpringAiConfig;
 import com.booth.agent.confirm.ConfirmService;
 import com.booth.agent.confirm.ConfirmStore;
 import com.booth.agent.intent.IntentRouter;
 import com.booth.agent.knowledge.KnowledgeService;
-import com.booth.agent.knowledge.LocalPg;
 import com.booth.agent.knowledge.NgramEmbedder;
 import com.booth.agent.llm.LlmClient;
 import com.booth.agent.llm.LlmToolLoop;
+import com.booth.agent.llm.MemberAssistantTools;
 import com.booth.agent.ops.OpsMetrics;
 import com.booth.agent.session.SessionService;
 import com.booth.agent.trace.TraceService;
@@ -33,7 +34,8 @@ import com.booth.agent.tool.ToolRegistry;
 import com.booth.agent.tool.TransferHumanTool;
 import com.booth.agent.write.WriteActionRepository;
 import com.booth.agent.write.WriteActionService;
-
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -63,45 +65,59 @@ public final class Harness {
     public final WriteActionService writes;
     public final ChatOrchestrator orchestrator;
     public final BoothAgentProperties properties;
+    public final JdbcTemplate jdbc;
 
     public Harness(BoothAgentProperties properties) throws IOException {
-        this(properties, new InMemoryConfirmStore(), new FakeStore(), null);
+        this(properties, new InMemoryConfirmStore(), new FakeStore(), null, null, null);
     }
 
     public Harness(BoothAgentProperties properties, ConfirmStore store, FakeStore fakeStore) throws IOException {
-        this(properties, store, fakeStore, null);
+        this(properties, store, fakeStore, null, null, null);
     }
 
     public Harness(BoothAgentProperties properties, ConfirmStore store, FakeStore fakeStore, LlmClient llmClient)
             throws IOException {
+        this(properties, store, fakeStore, llmClient, null, null);
+    }
+
+    public static Harness withSpringAi(BoothAgentProperties properties, ChatClient chatClient) throws IOException {
+        return new Harness(properties, new InMemoryConfirmStore(), new FakeStore(), null, chatClient, null);
+    }
+
+    public static Harness withSpringAiModel(BoothAgentProperties properties, ChatModel chatModel) throws IOException {
+        return new Harness(properties, new InMemoryConfirmStore(), new FakeStore(), null, null, chatModel);
+    }
+
+    private Harness(BoothAgentProperties properties, ConfirmStore store, FakeStore fakeStore,
+                    LlmClient llmClient, ChatClient chatClient, ChatModel chatModel) throws IOException {
         this.properties = properties;
         this.fakeStore = fakeStore;
         this.store = store;
         confirm = new ConfirmService(store, mapper, properties);
         ops = new OpsMetrics(store, mapper);
         traces = new TraceService(store, mapper, ops);
-        LocalPg.ensureStarted();
-        DataSource dataSource = new DriverManagerDataSource(LocalPg.JDBC_URL, LocalPg.USER, LocalPg.PASSWORD);
+        TestPg.ensureStarted();
+        DataSource dataSource = new DriverManagerDataSource(TestPg.jdbcUrl(), TestPg.username(), TestPg.password());
         knowledge = new KnowledgeService(properties, dataSource, new NgramEmbedder());
         knowledge.load();
-        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        jdbc = new JdbcTemplate(dataSource);
         writeActions = new WriteActionRepository(jdbc);
         writeActions.ensureSchema();
         audits = new ConfirmAuditRepository(jdbc);
         audits.ensureSchema();
         transcripts = new ChatTranscriptRepository(jdbc);
         transcripts.ensureSchema();
-        jdbc.update("DELETE FROM write_action_outbox");
+        jdbc.update("DELETE FROM write_action_log");
         jdbc.update("DELETE FROM confirm_audit");
         jdbc.update("DELETE FROM chat_transcript");
         session = new SessionService(store, mapper, confirm, audits, transcripts, properties);
-        writes = new WriteActionService(confirm, writeActions, fakeStore, session, traces, properties);
+        writes = new WriteActionService(confirm, writeActions, fakeStore, session, traces, properties, mapper);
         List<AgentTool> tools = List.of(
                 new QueryOrderTool(fakeStore),
                 new ListReturnsTool(fakeStore),
-                new PrepareReturnTool(fakeStore, writes),
-                new PrepareCancelTool(fakeStore, writes),
-                new PrepareChangeAddressTool(fakeStore, properties, writes),
+                new PrepareReturnTool(fakeStore, confirm, properties),
+                new PrepareCancelTool(fakeStore, confirm, properties),
+                new PrepareChangeAddressTool(fakeStore, confirm, properties, mapper),
                 new TransferHumanTool(properties),
                 new SearchPolicyTool(knowledge)
         );
@@ -109,8 +125,19 @@ public final class Harness {
         executor = new ToolExecutor(registry, mapper, properties);
         IntentRouter router = new IntentRouter();
         RuleChatService rules = new RuleChatService(router, executor, session, properties);
-        LlmClient client = llmClient == null ? model : llmClient;
-        LlmToolLoop loop = LlmToolLoop.forTests(client, executor, registry, router, mapper, session, properties);
+        LlmToolLoop loop;
+        if (chatClient != null) {
+            loop = LlmToolLoop.forSpringAiTests(chatClient, executor, registry, router, mapper, session, properties);
+        } else if (chatModel != null) {
+            ChatClient built = ChatClient.builder(chatModel)
+                    .defaultSystem(SpringAiConfig.SYSTEM)
+                    .defaultTools(new MemberAssistantTools(executor))
+                    .build();
+            loop = LlmToolLoop.forSpringAiTests(built, executor, registry, router, mapper, session, properties);
+        } else {
+            LlmClient client = llmClient == null ? model : llmClient;
+            loop = LlmToolLoop.forTests(client, executor, registry, router, mapper, session, properties);
+        }
         EntryOrderBinder entry = new EntryOrderBinder(fakeStore, session);
         orchestrator = new ChatOrchestrator(rules, loop, properties, session, traces, writes, entry);
     }

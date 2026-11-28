@@ -63,4 +63,26 @@ public final class OrderJson {
         String raw = status.asText();
         return "WAIT_DELIVER".equals(raw) || "待发货".equals(raw) || "1".equals(raw);
     }
+
+    public static boolean waitPay(JsonNode status) {
+        if (status == null || status.isNull()) {
+            return false;
+        }
+        if (status.isObject()) {
+            return waitPay(status.get("code")) || "待付款".equals(text(status, "desc"));
+        }
+        String raw = status.asText();
+        return "WAIT_PAY".equals(raw) || "待付款".equals(raw) || "0".equals(raw);
+    }
+
+    public static boolean closed(JsonNode status) {
+        if (status == null || status.isNull()) {
+            return false;
+        }
+        if (status.isObject()) {
+            return closed(status.get("code")) || "已关闭".equals(text(status, "desc"));
+        }
+        String raw = status.asText();
+        return "CLOSED".equals(raw) || "已关闭".equals(raw) || "4".equals(raw);
+    }
 }

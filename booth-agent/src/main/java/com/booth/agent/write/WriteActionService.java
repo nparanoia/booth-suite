@@ -1,6 +1,8 @@
 package com.booth.agent.write;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.booth.agent.chat.ChatResponse;
 import com.booth.agent.common.ApiException;
 import com.booth.agent.common.Tokens;
@@ -10,9 +12,9 @@ import com.booth.agent.config.BoothAgentProperties;
 import com.booth.agent.confirm.ConfirmService;
 import com.booth.agent.confirm.ConfirmTicket;
 import com.booth.agent.confirm.ParamFingerprints;
-import com.booth.agent.intent.IntentType;
-import com.booth.agent.store.StoreApi;
 import com.booth.agent.session.SessionService;
+import com.booth.agent.store.StoreApi;
+import com.booth.agent.tool.OrderJson;
 import com.booth.agent.trace.TraceService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -23,17 +25,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 
 /**
- * 写操作统一出口：指纹去重 → 落 outbox → 调商城；成功可按指纹幂等回放。
- * 主路径为对话内直写；{@link #confirm} 仅保留给已废弃确认接口的兼容实现。
+ * 写操作唯一执行入口：只认确认卡 {@link #confirm}，绝不由对话直调。
+ * 基于一次性 ticketId + 部分唯一索引保证幂等，超时标 NEED_RECONCILE 后由同票重试先查证再决定是否重放。
  */
 @Slf4j
 @Service
 public class WriteActionService {
 
     private static final int MAX_ATTEMPTS = 3;
+    private static final int CODE_RETURN_EXISTS = 30602;
 
     private final ConfirmService confirmService;
     private final WriteActionRepository repository;
@@ -41,56 +43,22 @@ public class WriteActionService {
     private final SessionService sessionService;
     private final TraceService traceService;
     private final BoothAgentProperties properties;
+    private final ObjectMapper objectMapper;
 
-    public WriteActionService(ConfirmService confirmService, WriteActionRepository repository, StoreApi storeApi,
-                              SessionService sessionService, TraceService traceService,
-                              BoothAgentProperties properties) {
+    public WriteActionService(ConfirmService confirmService,
+                              WriteActionRepository repository,
+                              StoreApi storeApi,
+                              SessionService sessionService,
+                              TraceService traceService,
+                              BoothAgentProperties properties,
+                              ObjectMapper objectMapper) {
         this.confirmService = confirmService;
         this.repository = repository;
         this.storeApi = storeApi;
         this.sessionService = sessionService;
         this.traceService = traceService;
         this.properties = properties;
-    }
-
-    /**
-     * 对话内直写：校验已在工具层完成；此处负责熔断、指纹幂等与 outbox。
-     */
-    public DirectWriteResult executeDirect(String memberToken, String action, String orderSn, Long orderItemId,
-                                           String reason, String description, String conversationId) {
-        if (properties.agent().governance().writeCircuitOpen()) {
-            throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 50301,
-                    "写操作暂时关闭（熔断），请稍后再试或致电店主");
-        }
-        String token = memberToken;
-        String memberHash = Tokens.fingerprint(token);
-        String fingerprint = ParamFingerprints.of(action, orderSn, orderItemId, reason, description);
-        long started = System.nanoTime();
-
-        Optional<WriteActionRecord> priorSuccess = repository.findSuccessByFingerprint(memberHash, fingerprint);
-        if (priorSuccess.isPresent()) {
-            DirectWriteResult replay = toDirectResult(priorSuccess.get(), true);
-            traceService.recordConfirm(token, conversationId, argumentSummary(action, orderSn),
-                    true, null, started);
-            return replay;
-        }
-
-        String ticketId = "direct-" + UUID.randomUUID().toString().replace("-", "");
-        WriteActionRecord row;
-        try {
-            row = repository.insertPending(ticketId, memberHash, action, fingerprint,
-                    orderSn, orderItemId, conversationId, MAX_ATTEMPTS);
-        } catch (DuplicateKeyException duplicate) {
-            Optional<WriteActionRecord> raced = repository.findSuccessByFingerprint(memberHash, fingerprint);
-            if (raced.isPresent()) {
-                return toDirectResult(raced.get(), true);
-            }
-            throw duplicate;
-        }
-
-        WriteCommand command = new WriteCommand(ticketId, memberHash, action, orderSn, orderItemId,
-                reason, description, conversationId, fingerprint);
-        return executeDirectBody(token, command, row, started);
+        this.objectMapper = objectMapper;
     }
 
     public ChatResponse confirm(String bearerToken, String ticketId) {
@@ -98,20 +66,21 @@ public class WriteActionService {
             throw new ApiException(503, 50301, "写操作暂时关闭（熔断），请稍后再试或致电店主");
         }
         String token = Tokens.bearer(bearerToken);
+        String memberHash = Tokens.fingerprint(token);
         long started = System.nanoTime();
 
         Optional<WriteActionRecord> existing = repository.findByTicketId(ticketId);
-        if (existing.isPresent() && existing.get().status() == WriteActionStatus.SUCCESS) {
-            return successResponse(existing.get());
+        if (existing.isPresent()) {
+            return handleExistingRow(token, memberHash, existing.get(), started);
         }
 
-        ConfirmTicket peeked;
+        ConfirmTicket ticket;
         try {
-            peeked = confirmService.require(token, ticketId);
+            ticket = confirmService.consume(token, ticketId);
         } catch (ApiException exception) {
-            Optional<WriteActionRecord> after = repository.findByTicketId(ticketId);
-            if (after.isPresent() && after.get().status() == WriteActionStatus.SUCCESS) {
-                return successResponse(after.get());
+            Optional<WriteActionRecord> raced = repository.findByTicketId(ticketId);
+            if (raced.isPresent()) {
+                return handleExistingRow(token, memberHash, raced.get(), started);
             }
             log.info("confirm audit ticketId={} success=false code={} message={}",
                     ticketId, exception.getCode(), exception.getMessage());
@@ -121,189 +90,315 @@ public class WriteActionService {
             throw exception;
         }
 
-        String fingerprint = StringUtils.hasText(peeked.paramFingerprint())
-                ? peeked.paramFingerprint()
-                : ParamFingerprints.of(peeked.action(), peeked.orderSn(), peeked.orderItemId(),
-                peeked.reason(), peeked.description());
-
-        Optional<WriteActionRecord> priorSuccess =
-                repository.findSuccessByFingerprint(peeked.memberTokenHash(), fingerprint);
-        if (priorSuccess.isPresent()) {
-            try {
-                confirmService.consume(token, ticketId);
-            } catch (ApiException ignored) {
-                // 并发下可能已被核销
-            }
-            return successResponse(priorSuccess.get());
-        }
-
-        ConfirmTicket ticket;
-        try {
-            ticket = confirmService.consume(token, ticketId);
-        } catch (ApiException exception) {
-            Optional<WriteActionRecord> after = repository.findByTicketId(ticketId);
-            if (after.isPresent() && after.get().status() == WriteActionStatus.SUCCESS) {
-                return successResponse(after.get());
-            }
-            Optional<WriteActionRecord> again =
-                    repository.findSuccessByFingerprint(peeked.memberTokenHash(), fingerprint);
-            if (again.isPresent()) {
-                return successResponse(again.get());
-            }
-            throw exception;
-        }
+        String fingerprint = StringUtils.hasText(ticket.paramFingerprint())
+                ? ticket.paramFingerprint()
+                : ParamFingerprints.of(ticket.action(), ticket.orderSn(), ticket.orderItemId(),
+                ticket.reason(), ticket.description());
+        String payloadJson = writePayloadJson(new WritePayload(ticket.reason(), ticket.description()));
 
         WriteActionRecord row;
         try {
             row = repository.insertPending(ticket.ticketId(), ticket.memberTokenHash(), ticket.action(), fingerprint,
-                    ticket.orderSn(), ticket.orderItemId(), ticket.conversationId(), MAX_ATTEMPTS);
+                    ticket.orderSn(), ticket.orderItemId(), ticket.conversationId(), payloadJson, MAX_ATTEMPTS);
         } catch (DuplicateKeyException duplicate) {
             Optional<WriteActionRecord> raced = repository.findByTicketId(ticket.ticketId());
-            if (raced.isPresent() && raced.get().status() == WriteActionStatus.SUCCESS) {
-                return successResponse(raced.get());
+            if (raced.isPresent()) {
+                return handleExistingRow(token, memberHash, raced.get(), started);
             }
-            row = raced.orElseThrow(() -> duplicate);
+            throw new ApiException(409, 40901, "该订单有同类型操作正在处理或待核对，请稍后再试");
         }
 
         WriteCommand command = WriteCommand.fromTicket(ticket, fingerprint);
-        try {
-            DirectWriteResult result = executeDirectBody(token, command, row, started);
-            return successChatFromDirect(command.action(), command.orderSn(), result);
-        } catch (ToolExecutionException exception) {
-            int http = exception.kind() == ToolErrorKind.AUTH ? 403 : 502;
-            throw new ApiException(http, exception.code(), exception.getMessage());
+        return executeWrite(token, command, row, started);
+    }
+
+    public ChatResponse discard(String bearerToken, String ticketId) {
+        String token = Tokens.bearer(bearerToken);
+        Optional<ConfirmTicket> discarded = confirmService.discard(token, ticketId);
+        discarded.ifPresent(ticket -> sessionService.clearPending(token, ticket.conversationId()));
+        Map<String, Object> debug = new LinkedHashMap<>();
+        debug.put("discarded", discarded.isPresent());
+        debug.put("ticketId", ticketId == null ? "" : ticketId);
+        return new ChatResponse(
+                "已取消本次操作，未提交到商城。",
+                "CHITCHAT",
+                discarded.map(ConfirmTicket::conversationId).orElse(null),
+                null,
+                List.of(),
+                debug
+        );
+    }
+
+    /** 待核对条数，供运营面板展示。 */
+    public int pendingReconcileCount() {
+        return repository.countNeedReconcile();
+    }
+
+    private ChatResponse handleExistingRow(String token, String memberHash, WriteActionRecord row, long started) {
+        if (!row.memberHash().equals(memberHash)) {
+            throw new ApiException(403, 40301, "确认单与当前登录不一致");
         }
+        return switch (row.status()) {
+            case SUCCESS -> replayResponse(row);
+            case PENDING -> throw new ApiException(409, 40901, "该操作正在处理中，请稍候，勿重复提交");
+            case FAILED -> {
+                String err = StringUtils.hasText(row.lastError()) ? row.lastError() : "商城拒绝";
+                throw new ApiException(400, 40004, "该确认单已处理失败：" + err + "，请重新发起");
+            }
+            case NEED_RECONCILE -> reconcileAndRetry(token, row, started);
+        };
     }
 
-    /** 待人工/自动对账的条数，供运营面板展示。 */
-    public int needReconcileCount() {
-        return (int) repository.findRetryable(100).stream()
-                .filter(row -> row.status() == WriteActionStatus.NEED_RECONCILE
-                        || row.status() == WriteActionStatus.FAILED)
-                .count();
-    }
+    private ChatResponse reconcileAndRetry(String token, WriteActionRecord row, long started) {
+        if (!repository.claimForReconcile(row.id())) {
+            throw new ApiException(409, 40901, "该操作正在核对中，请稍候");
+        }
+        WriteActionType type = WriteActionType.from(row.action());
+        WritePayload payload = readPayload(row.payloadJson());
+        WriteCommand command = new WriteCommand(
+                row.ticketId(), row.memberHash(), type, row.orderSn(), row.orderItemId(),
+                payload.reason(), payload.description(), row.conversationId(), row.paramFingerprint()
+        );
 
-    private DirectWriteResult executeDirectBody(String token, WriteCommand command, WriteActionRecord row,
-                                                long started) {
         try {
-            if ("APPLY_RETURN".equals(command.action())) {
-                JsonNode data = storeApi.applyReturn(token, command.orderSn(), Map.of(
-                        "orderItemId", command.orderItemId(),
-                        "reason", command.reason(),
-                        "description", command.description() == null ? "" : command.description()
-                ));
-                String returnId = returnIdOf(data);
-                repository.markSuccess(row.id(), returnId);
-                log.info("write audit action=APPLY_RETURN member={} orderSn={} ticketId={} success=true returnId={}",
-                        Tokens.fingerprint(token), command.orderSn(), command.ticketId(), returnId);
-                sessionService.recordAudit(token, command.ticketId(), command.asTicket(), true, 0, returnId, "售后已提交");
-                sessionService.clearPending(token, command.conversationId());
-                traceService.recordConfirm(token, command.conversationId(), "orderSn=" + command.orderSn(),
+            Optional<String> appliedRef = probeStoreApplied(token, command, payload);
+            if (appliedRef.isPresent()) {
+                String resultRef = appliedRef.get();
+                repository.markSuccess(row.id(), resultRef);
+                log.info("write reconcile hit action={} member={} orderSn={} ticketId={} resultRef={}",
+                        type, Tokens.fingerprint(token), row.orderSn(), row.ticketId(), resultRef);
+                sessionService.recordAudit(token, row.ticketId(), command.asTicket(), true, 0, resultRef,
+                        auditMessage(type));
+                sessionService.clearPending(token, row.conversationId());
+                traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
                         true, null, started);
-                String reply = "售后已提交：订单 " + command.orderSn()
-                        + (command.orderItemId() == null ? "" : " 明细 " + command.orderItemId())
-                        + "，原因「" + (command.reason() == null ? "" : command.reason())
-                        + "」，售后单号 " + returnId + "。可在「我的售后」查看进度。";
-                return new DirectWriteResult(reply, false, returnId, row.id());
+                return successResponse(type, row.orderSn(), row.orderItemId(), payload, resultRef, row.id(),
+                        false, true, null);
             }
-            if ("CANCEL_ORDER".equals(command.action())) {
+        } catch (ToolExecutionException exception) {
+            if (exception.kind() == ToolErrorKind.TIMEOUT) {
+                repository.markFailed(row.id(), "核对状态超时，请稍后再试", true);
+                traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
+                        false, "50401", started);
+                throw new ApiException(502, 50401, "核对商城状态超时，请稍后重试确认");
+            }
+            repository.markFailed(row.id(), exception.getMessage(), false);
+            sessionService.recordAudit(token, row.ticketId(), command.asTicket(), false, exception.code(), null,
+                    exception.getMessage());
+            sessionService.clearPending(token, row.conversationId());
+            traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
+                    false, String.valueOf(exception.code()), started);
+            throw mapToApiException(exception);
+        }
+
+        if (row.attempts() >= row.maxAttempts()) {
+            String msg = "超过最大重试次数，请刷新订单状态确认";
+            repository.markFailed(row.id(), msg, false);
+            sessionService.recordAudit(token, row.ticketId(), command.asTicket(), false, 50402, null, msg);
+            sessionService.clearPending(token, row.conversationId());
+            traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
+                    false, "50402", started);
+            throw new ApiException(502, 50402, msg);
+        }
+
+        return executeWrite(token, command, row, started);
+    }
+
+    private Optional<String> probeStoreApplied(String token, WriteCommand command, WritePayload payload) {
+        return switch (command.type()) {
+            case APPLY_RETURN -> findExistingReturnId(token, command.orderSn(), command.orderItemId());
+            case CANCEL_ORDER -> {
+                JsonNode order = storeApi.getOrder(token, command.orderSn());
+                yield order != null && OrderJson.closed(order.get("status"))
+                        ? Optional.of(command.orderSn())
+                        : Optional.empty();
+            }
+            case CHANGE_ADDRESS -> {
+                JsonNode order = storeApi.getOrder(token, command.orderSn());
+                ReceiverAddress expected = parseReceiver(payload.description());
+                yield expected.matchesOrder(order)
+                        ? Optional.of(command.orderSn())
+                        : Optional.empty();
+            }
+        };
+    }
+
+    private ChatResponse executeWrite(String token, WriteCommand command, WriteActionRecord row, long started) {
+        WriteActionType type = command.type();
+        try {
+            if (type == WriteActionType.APPLY_RETURN) {
+                try {
+                    JsonNode data = storeApi.applyReturn(token, command.orderSn(), Map.of(
+                            "orderItemId", command.orderItemId(),
+                            "reason", command.reason() == null ? "七天无理由" : command.reason(),
+                            "description", command.description() == null ? "" : command.description()
+                    ));
+                    String returnId = returnIdOf(data);
+                    return completeSuccess(token, command, row, returnId, null, started);
+                } catch (ToolExecutionException exception) {
+                    if (isReturnAlreadyExists(exception)) {
+                        String existingId = findExistingReturnId(token, command.orderSn(), command.orderItemId())
+                                .orElse("已存在");
+                        String customReply = "该商品已提交过售后（单号 " + existingId + "），未重复建单。";
+                        return completeSuccess(token, command, row, existingId, customReply, started);
+                    }
+                    throw exception;
+                }
+            }
+            if (type == WriteActionType.CANCEL_ORDER) {
                 storeApi.cancelOrder(token, command.orderSn());
-                repository.markSuccess(row.id(), command.orderSn());
-                log.info("write audit action=CANCEL_ORDER member={} orderSn={} ticketId={} success=true",
-                        Tokens.fingerprint(token), command.orderSn(), command.ticketId());
-                sessionService.recordAudit(token, command.ticketId(), command.asTicket(), true, 0, null, "订单已取消");
-                sessionService.clearPending(token, command.conversationId());
-                traceService.recordConfirm(token, command.conversationId(),
-                        "orderSn=" + command.orderSn() + ",action=cancel", true, null, started);
-                return new DirectWriteResult("订单 " + command.orderSn() + " 已取消。", false, command.orderSn(), row.id());
+                return completeSuccess(token, command, row, command.orderSn(), null, started);
             }
-            if ("CHANGE_ADDRESS".equals(command.action())) {
-                Map<String, Object> body = parseReceiver(command.description());
-                storeApi.updateReceiver(token, command.orderSn(), body);
-                repository.markSuccess(row.id(), command.orderSn());
-                log.info("write audit action=CHANGE_ADDRESS member={} orderSn={} ticketId={} success=true",
-                        Tokens.fingerprint(token), command.orderSn(), command.ticketId());
-                sessionService.recordAudit(token, command.ticketId(), command.asTicket(), true, 0, null, "收货地址已修改");
-                sessionService.clearPending(token, command.conversationId());
-                traceService.recordConfirm(token, command.conversationId(),
-                        "orderSn=" + command.orderSn() + ",action=change_address", true, null, started);
-                String name = String.valueOf(body.getOrDefault("receiverName", ""));
-                String phone = String.valueOf(body.getOrDefault("receiverPhone", ""));
-                String addr = body.getOrDefault("receiverProvince", "")
-                        + String.valueOf(body.getOrDefault("receiverCity", ""))
-                        + body.getOrDefault("receiverRegion", "")
-                        + body.getOrDefault("receiverDetailAddress", "");
-                String reply = "订单 " + command.orderSn() + " 的收货地址已更新为：" + name + " " + phone + " " + addr + "。";
-                return new DirectWriteResult(reply, false, command.orderSn(), row.id());
+            if (type == WriteActionType.CHANGE_ADDRESS) {
+                ReceiverAddress address = parseReceiver(command.description());
+                storeApi.updateReceiver(token, command.orderSn(), address.toStoreBody());
+                return completeSuccess(token, command, row, command.orderSn(), null, started);
             }
-            repository.markFailed(row.id(), "不支持的写动作", false);
             throw ToolExecutionException.ready(ToolErrorKind.PARAM, 40003, "不支持的写动作");
         } catch (ToolExecutionException exception) {
             boolean needReconcile = exception.kind() == ToolErrorKind.TIMEOUT;
             repository.markFailed(row.id(), exception.getMessage(), needReconcile);
-            log.info("write audit action={} member={} orderSn={} ticketId={} success=false code={} message={}",
-                    command.action(), Tokens.fingerprint(token), command.orderSn(), command.ticketId(),
-                    exception.code(), exception.getMessage());
+            log.info("write audit action={} member={} orderSn={} ticketId={} success=false code={} needReconcile={} message={}",
+                    type, Tokens.fingerprint(token), command.orderSn(), command.ticketId(),
+                    exception.code(), needReconcile, exception.getMessage());
             sessionService.recordAudit(token, command.ticketId(), command.asTicket(), false, exception.code(), null,
                     exception.getMessage());
-            sessionService.clearPending(token, command.conversationId());
-            traceService.recordConfirm(token, command.conversationId(), argumentSummary(command.action(), command.orderSn()),
+            if (!needReconcile) {
+                sessionService.clearPending(token, command.conversationId());
+            }
+            traceService.recordConfirm(token, command.conversationId(), argumentSummary(type, command.orderSn()),
                     false, String.valueOf(exception.code()), started);
-            String verb = verbOf(command.action());
-            String message = exception.replyReady()
-                    ? exception.getMessage()
-                    : verb + "失败：" + exception.getMessage();
             if (needReconcile) {
-                message = message + "（已进入对账，请稍后在售后/订单中核对）";
+                throw new ApiException(502, exception.code(),
+                        type.verb() + "响应超时，请稍后点击确认卡重试（系统会先核对商城状态，不会重复建单）");
             }
-            throw ToolExecutionException.ready(exception.kind(), exception.code(), message);
+            throw mapToApiException(exception);
         }
     }
 
-    private static ChatResponse successChatFromDirect(String action, String orderSn, DirectWriteResult result) {
-        if ("CANCEL_ORDER".equals(action)) {
-            return new ChatResponse(result.reply(), IntentType.CANCEL_ORDER.name(), null, null, List.of(),
-                    Map.of("orderSn", orderSn, "cancelled", true, "outboxId", result.outboxId()));
-        }
-        if ("CHANGE_ADDRESS".equals(action)) {
-            return new ChatResponse(result.reply(), IntentType.CHANGE_ADDRESS.name(), null, null, List.of(),
-                    Map.of("orderSn", orderSn, "addressUpdated", true, "outboxId", result.outboxId()));
-        }
-        return new ChatResponse(
-                "【售后·完成】售后已提交，单号：" + result.resultRef() + "。可在「我的售后」中查看进度。",
-                IntentType.AFTER_SALE.name(),
-                null,
-                null,
-                List.of(),
-                Map.of("returnId", result.resultRef() == null ? "-" : result.resultRef(),
-                        "orderSn", orderSn, "outboxId", result.outboxId())
-        );
+    private ChatResponse completeSuccess(String token, WriteCommand command, WriteActionRecord row,
+                                         String resultRef, String customReply, long started) {
+        WriteActionType type = command.type();
+        repository.markSuccess(row.id(), resultRef);
+        log.info("write audit action={} member={} orderSn={} ticketId={} success=true resultRef={}",
+                type, Tokens.fingerprint(token), command.orderSn(), command.ticketId(), resultRef);
+        sessionService.recordAudit(token, command.ticketId(), command.asTicket(), true, 0, resultRef,
+                auditMessage(type));
+        sessionService.clearPending(token, command.conversationId());
+        traceService.recordConfirm(token, command.conversationId(), argumentSummary(type, command.orderSn()),
+                true, null, started);
+        WritePayload payload = new WritePayload(command.reason(), command.description());
+        return successResponse(type, command.orderSn(), command.orderItemId(), payload, resultRef, row.id(),
+                customReply != null, false, customReply);
     }
 
-    private DirectWriteResult toDirectResult(WriteActionRecord row, boolean replay) {
+    private ChatResponse replayResponse(WriteActionRecord row) {
+        WriteActionType type = WriteActionType.from(row.action());
+        WritePayload payload = readPayload(row.payloadJson());
+        return successResponse(type, row.orderSn(), row.orderItemId(), payload, row.resultRef(), row.id(),
+                true, false, null);
+    }
+
+    private ChatResponse successResponse(WriteActionType type, String orderSn, Long orderItemId,
+                                         WritePayload payload, String resultRef, long writeLogId,
+                                         boolean replay, boolean reconciled, String customReply) {
+        Map<String, Object> debug = new LinkedHashMap<>();
+        debug.put("orderSn", orderSn);
+        debug.put("writeLogId", writeLogId);
+        if (replay) {
+            debug.put("idempotentReplay", true);
+        }
+        if (reconciled) {
+            debug.put("reconciled", true);
+        }
         String reply;
-        if ("CANCEL_ORDER".equals(row.action())) {
-            reply = "订单 " + row.orderSn() + " 已取消。";
-        } else if ("CHANGE_ADDRESS".equals(row.action())) {
-            reply = "订单 " + row.orderSn() + " 的收货地址已更新。";
+        if (type == WriteActionType.CANCEL_ORDER) {
+            debug.put("cancelled", true);
+            reply = customReply != null ? customReply : "订单 " + orderSn + " 已取消。";
+            if (replay && customReply == null) {
+                reply = reply + "（与此前确认相同，未重复办理）";
+            }
+        } else if (type == WriteActionType.CHANGE_ADDRESS) {
+            debug.put("addressUpdated", true);
+            if (customReply != null) {
+                reply = customReply;
+            } else {
+                String summary = "";
+                if (StringUtils.hasText(payload.description())) {
+                    try {
+                        summary = "：" + parseReceiver(payload.description()).displaySummary();
+                    } catch (RuntimeException ignored) {
+                        summary = "";
+                    }
+                }
+                reply = "订单 " + orderSn + " 的收货地址已更新" + summary + "。";
+                if (replay) {
+                    reply = reply + "（与此前确认相同，未重复办理）";
+                }
+            }
         } else {
-            String returnId = row.resultRef() == null ? "-" : row.resultRef();
-            reply = "售后已提交：订单 " + row.orderSn()
-                    + (row.orderItemId() == null ? "" : " 明细 " + row.orderItemId())
-                    + "，售后单号 " + returnId + "。可在「我的售后」查看进度。";
-            if (replay) {
-                reply = reply + "（与此前提交相同，未重复建单）";
+            String ref = resultRef == null ? "-" : resultRef;
+            debug.put("returnId", ref);
+            if (customReply != null) {
+                reply = customReply;
+            } else {
+                reply = "【售后·完成】售后已提交：订单 " + orderSn
+                        + (orderItemId == null ? "" : " 明细 " + orderItemId)
+                        + "，售后单号 " + ref + "。可在「我的售后」中查看进度。";
+                if (replay) {
+                    reply = reply + "（与此前确认相同，未重复建单）";
+                }
             }
         }
-        if (replay && !"APPLY_RETURN".equals(row.action())) {
-            reply = reply + "（与此前提交相同，未重复办理）";
-        }
-        return new DirectWriteResult(reply, replay, row.resultRef(), row.id());
+        return new ChatResponse(reply, type.intent().name(), null, null, List.of(), debug);
     }
 
-    private ChatResponse successResponse(WriteActionRecord row) {
-        DirectWriteResult direct = toDirectResult(row, true);
-        return successChatFromDirect(row.action(), row.orderSn(), direct);
+    private Optional<String> findExistingReturnId(String token, String orderSn, Long orderItemId) {
+        try {
+            JsonNode returns = storeApi.listReturns(token);
+            if (returns == null || !returns.isArray()) {
+                return Optional.empty();
+            }
+            for (JsonNode item : returns) {
+                String sn = OrderJson.text(item, "orderSn");
+                if (!orderSn.equals(sn)) {
+                    continue;
+                }
+                if (orderItemId != null) {
+                    JsonNode itemIdNode = item.get("orderItemId");
+                    if (itemIdNode != null && itemIdNode.canConvertToLong() && itemIdNode.asLong() != orderItemId) {
+                        continue;
+                    }
+                }
+                String id = returnIdOf(item);
+                if (!"unknown".equals(id)) {
+                    return Optional.of(id);
+                }
+                return Optional.of("已存在");
+            }
+            return Optional.empty();
+        } catch (ToolExecutionException exception) {
+            throw exception;
+        } catch (RuntimeException exception) {
+            return Optional.empty();
+        }
+    }
+
+    private static boolean isReturnAlreadyExists(ToolExecutionException exception) {
+        if (exception.code() == CODE_RETURN_EXISTS) {
+            return true;
+        }
+        String msg = exception.getMessage();
+        return msg != null && msg.contains("已申请过售后");
+    }
+
+    private static ApiException mapToApiException(ToolExecutionException exception) {
+        int http = switch (exception.kind()) {
+            case AUTH -> 403;
+            case PARAM -> 400;
+            default -> 502;
+        };
+        return new ApiException(http, exception.code(), exception.getMessage());
     }
 
     private String conversationOf(String ticketId) {
@@ -314,39 +409,56 @@ public class WriteActionService {
         return audit.conversationId();
     }
 
-    private static String argumentSummary(String action, String orderSn) {
-        if ("CANCEL_ORDER".equals(action)) {
-            return "orderSn=" + orderSn + ",action=cancel";
-        }
-        if ("CHANGE_ADDRESS".equals(action)) {
-            return "orderSn=" + orderSn + ",action=change_address";
-        }
-        return "orderSn=" + orderSn;
-    }
-
-    private static String verbOf(String action) {
-        return switch (action == null ? "" : action) {
-            case "CANCEL_ORDER" -> "取消订单";
-            case "CHANGE_ADDRESS" -> "修改地址";
-            default -> "提交售后";
+    private static String argumentSummary(WriteActionType type, String orderSn) {
+        return switch (type) {
+            case CANCEL_ORDER -> "orderSn=" + orderSn + ",action=cancel";
+            case CHANGE_ADDRESS -> "orderSn=" + orderSn + ",action=change_address";
+            case APPLY_RETURN -> "orderSn=" + orderSn;
         };
     }
 
-    /** description 存 name|phone|province|city|region|detail */
-    static Map<String, Object> parseReceiver(String description) {
-        String raw = description == null ? "" : description;
-        String[] parts = raw.split("\\|", -1);
-        if (parts.length < 6) {
+    private static String auditMessage(WriteActionType type) {
+        return switch (type) {
+            case APPLY_RETURN -> "售后已提交";
+            case CANCEL_ORDER -> "订单已取消";
+            case CHANGE_ADDRESS -> "收货地址已修改";
+        };
+    }
+
+    private ReceiverAddress parseReceiver(String json) {
+        if (!StringUtils.hasText(json)) {
             throw ToolExecutionException.ready(ToolErrorKind.PARAM, 400, "地址信息不完整，请重新发起改地址");
         }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("receiverName", parts[0]);
-        body.put("receiverPhone", parts[1]);
-        body.put("receiverProvince", parts[2]);
-        body.put("receiverCity", parts[3]);
-        body.put("receiverRegion", parts[4]);
-        body.put("receiverDetailAddress", parts[5]);
-        return body;
+        try {
+            ReceiverAddress address = objectMapper.readValue(json, ReceiverAddress.class);
+            if (!StringUtils.hasText(address.receiverName())
+                    || !StringUtils.hasText(address.receiverPhone())
+                    || !StringUtils.hasText(address.receiverDetailAddress())) {
+                throw ToolExecutionException.ready(ToolErrorKind.PARAM, 400, "地址信息不完整，请重新发起改地址");
+            }
+            return address;
+        } catch (JsonProcessingException exception) {
+            throw ToolExecutionException.ready(ToolErrorKind.PARAM, 400, "地址信息格式异常，请重新发起改地址");
+        }
+    }
+
+    private String writePayloadJson(WritePayload payload) {
+        try {
+            return objectMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private WritePayload readPayload(String json) {
+        if (!StringUtils.hasText(json)) {
+            return new WritePayload(null, null);
+        }
+        try {
+            return objectMapper.readValue(json, WritePayload.class);
+        } catch (JsonProcessingException exception) {
+            return new WritePayload(null, null);
+        }
     }
 
     private static String returnIdOf(JsonNode data) {
@@ -362,11 +474,13 @@ public class WriteActionService {
         return "unknown";
     }
 
-    /** 内部写命令；asTicket 仅用于审计落库兼容。 */
+    private record WritePayload(String reason, String description) {
+    }
+
     private record WriteCommand(
             String ticketId,
             String memberHash,
-            String action,
+            WriteActionType type,
             String orderSn,
             Long orderItemId,
             String reason,
@@ -375,13 +489,15 @@ public class WriteActionService {
             String fingerprint
     ) {
         static WriteCommand fromTicket(ConfirmTicket ticket, String fingerprint) {
-            return new WriteCommand(ticket.ticketId(), ticket.memberTokenHash(), ticket.action(), ticket.orderSn(),
-                    ticket.orderItemId(), ticket.reason(), ticket.description(), ticket.conversationId(), fingerprint);
+            return new WriteCommand(ticket.ticketId(), ticket.memberTokenHash(),
+                    WriteActionType.from(ticket.action()), ticket.orderSn(),
+                    ticket.orderItemId(), ticket.reason(), ticket.description(),
+                    ticket.conversationId(), fingerprint);
         }
 
         ConfirmTicket asTicket() {
-            return new ConfirmTicket(ticketId, memberHash, action, orderSn, orderItemId, reason, description,
-                    null, conversationId, fingerprint);
+            return new ConfirmTicket(ticketId, memberHash, type.name(), orderSn, orderItemId,
+                    reason, description, null, conversationId, fingerprint);
         }
     }
 }

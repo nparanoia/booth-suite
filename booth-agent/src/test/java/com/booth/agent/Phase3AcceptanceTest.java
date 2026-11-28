@@ -2,6 +2,7 @@ package com.booth.agent;
 
 import com.booth.agent.chat.ChatRequest;
 import com.booth.agent.chat.ChatResponse;
+import com.booth.agent.chat.ConfirmRequest;
 import com.booth.agent.confirm.ConfirmStore;
 import com.booth.agent.session.SessionService;
 import com.booth.agent.support.FakeStore;
@@ -33,23 +34,27 @@ class Phase3AcceptanceTest {
     }
 
     @Test
-    @DisplayName("第二句就退这个沿用上一轮订单号并直接提交")
+    @DisplayName("第二句就退这个沿用上一轮订单号并生成确认卡")
     void secondSentenceUsesPreviousOrder() {
         ChatResponse queried = harness.orchestrator.chat(bearer(),
                 new ChatRequest("查订单 " + ORDER, "conv-follow"));
         assertTrue(queried.reply().contains("已完成"));
         assertEquals(ORDER, queried.debug().get("rememberedOrderSn"));
 
-        ChatResponse applied = harness.orchestrator.chat(bearer(),
+        ChatResponse prepared = harness.orchestrator.chat(bearer(),
                 new ChatRequest("就退这个", "conv-follow"));
-        assertNull(applied.confirm());
-        assertTrue(applied.reply().contains("售后已提交") || applied.reply().contains("9001"));
-        assertEquals(1, booth.applies.get());
+        assertNotNull(prepared.confirm());
+        assertEquals(0, booth.applies.get());
         assertEquals(2, booth.gets.get());
+
+        ChatResponse confirmed = harness.orchestrator.confirm(bearer(),
+                new ConfirmRequest(prepared.confirm().ticketId()));
+        assertTrue(confirmed.reply().contains("售后已提交") || confirmed.reply().contains("9001"));
+        assertEquals(1, booth.applies.get());
     }
 
     @Test
-    @DisplayName("待补订单号时下一句只有单号会继续退货并直接提交")
+    @DisplayName("待补订单号时下一句只有单号会继续退货并生成确认卡")
     void orderNumberContinuesReturn() {
         ChatResponse asked = harness.orchestrator.chat(bearer(),
                 new ChatRequest("申请退货", "conv-need"));
@@ -58,12 +63,16 @@ class Phase3AcceptanceTest {
         assertEquals(0, booth.gets.get());
         assertNull(asked.confirm());
 
-        ChatResponse applied = harness.orchestrator.chat(bearer(),
+        ChatResponse prepared = harness.orchestrator.chat(bearer(),
                 new ChatRequest(ORDER, "conv-need"));
-        assertNull(applied.confirm());
-        assertTrue(applied.reply().contains("售后已提交") || applied.reply().contains("9001"));
-        assertEquals(1, booth.applies.get());
+        assertNotNull(prepared.confirm());
+        assertEquals(0, booth.applies.get());
         assertEquals(1, booth.gets.get());
+
+        ChatResponse confirmed = harness.orchestrator.confirm(bearer(),
+                new ConfirmRequest(prepared.confirm().ticketId()));
+        assertTrue(confirmed.reply().contains("售后已提交") || confirmed.reply().contains("9001"));
+        assertEquals(1, booth.applies.get());
     }
 
     @Test
@@ -97,16 +106,20 @@ class Phase3AcceptanceTest {
     }
 
     @Test
-    @DisplayName("重启后仍能用会话里的订单号直接退货")
+    @DisplayName("重启后仍能用会话里的订单号生成确认卡并确认提交")
     void restartedSessionStillRemembersOrder() throws Exception {
         harness.orchestrator.chat(bearer(), new ChatRequest("查订单 " + ORDER, "conv-live"));
         Harness restarted = new Harness(Props.rules(), store, new FakeStore());
-        ChatResponse applied = restarted.orchestrator.chat(bearer(),
+        ChatResponse prepared = restarted.orchestrator.chat(bearer(),
                 new ChatRequest("就退这个", "conv-live"));
-        assertNull(applied.confirm());
-        assertTrue(applied.reply().contains("售后已提交") || applied.reply().contains("9001"));
-        assertEquals(1, restarted.fakeStore.applies.get());
+        assertNotNull(prepared.confirm());
+        assertEquals(0, restarted.fakeStore.applies.get());
         assertEquals(1, restarted.fakeStore.gets.get());
+
+        ChatResponse confirmed = restarted.orchestrator.confirm(bearer(),
+                new ConfirmRequest(prepared.confirm().ticketId()));
+        assertTrue(confirmed.reply().contains("售后已提交") || confirmed.reply().contains("9001"));
+        assertEquals(1, restarted.fakeStore.applies.get());
     }
 
     private static String bearer() {

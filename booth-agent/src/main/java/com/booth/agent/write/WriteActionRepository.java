@@ -22,6 +22,7 @@ public class WriteActionRepository {
             rs.getString("order_sn"),
             rs.getObject("order_item_id") == null ? null : rs.getLong("order_item_id"),
             rs.getString("conversation_id"),
+            rs.getString("payload_json"),
             WriteActionStatus.valueOf(rs.getString("status")),
             rs.getInt("attempts"),
             rs.getInt("max_attempts"),
@@ -41,7 +42,7 @@ public class WriteActionRepository {
     public void ensureSchema() {
         jdbc.execute(
                 """
-                        CREATE TABLE IF NOT EXISTS write_action_outbox (
+                        CREATE TABLE IF NOT EXISTS write_action_log (
                             id bigserial PRIMARY KEY,
                             ticket_id text NOT NULL UNIQUE,
                             member_hash text NOT NULL,
@@ -50,6 +51,7 @@ public class WriteActionRepository {
                             order_sn text NOT NULL,
                             order_item_id bigint,
                             conversation_id text,
+                            payload_json text,
                             status text NOT NULL,
                             attempts int NOT NULL DEFAULT 0,
                             max_attempts int NOT NULL DEFAULT 3,
@@ -59,46 +61,52 @@ public class WriteActionRepository {
                             updated_at timestamptz NOT NULL DEFAULT now()
                         )
                         """);
-        jdbc.execute("CREATE INDEX IF NOT EXISTS write_action_outbox_status_idx ON write_action_outbox (status, updated_at)");
-        jdbc.execute("CREATE INDEX IF NOT EXISTS write_action_outbox_fp_idx ON write_action_outbox (member_hash, param_fingerprint)");
+        jdbc.execute("ALTER TABLE write_action_log ADD COLUMN IF NOT EXISTS payload_json text");
+        jdbc.execute("CREATE INDEX IF NOT EXISTS write_action_log_status_idx ON write_action_log (status, updated_at)");
+        jdbc.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS write_action_log_inflight_uk
+                    ON write_action_log (order_sn, action)
+                    WHERE status IN ('PENDING', 'NEED_RECONCILE')
+                """);
     }
 
     public Optional<WriteActionRecord> findByTicketId(String ticketId) {
         List<WriteActionRecord> list = jdbc.query(
-                "SELECT * FROM write_action_outbox WHERE ticket_id = ?", ROW, ticketId);
-        return list.stream().findFirst();
-    }
-
-    public Optional<WriteActionRecord> findSuccessByFingerprint(String memberHash, String fingerprint) {
-        List<WriteActionRecord> list = jdbc.query(
-                """
-                        SELECT * FROM write_action_outbox
-                        WHERE member_hash = ? AND param_fingerprint = ? AND status = 'SUCCESS'
-                        ORDER BY id DESC LIMIT 1
-                        """,
-                ROW, memberHash, fingerprint);
+                "SELECT * FROM write_action_log WHERE ticket_id = ?", ROW, ticketId);
         return list.stream().findFirst();
     }
 
     public WriteActionRecord insertPending(String ticketId, String memberHash, String action, String fingerprint,
-                                           String orderSn, Long orderItemId, String conversationId, int maxAttempts) {
+                                           String orderSn, Long orderItemId, String conversationId,
+                                           String payloadJson, int maxAttempts) {
         Instant now = Instant.now();
         jdbc.update(
                 """
-                        INSERT INTO write_action_outbox
+                        INSERT INTO write_action_log
                         (ticket_id, member_hash, action, param_fingerprint, order_sn, order_item_id,
-                         conversation_id, status, attempts, max_attempts, created_at, updated_at)
-                        VALUES (?,?,?,?,?,?,?,?,0,?,?,?)
+                         conversation_id, payload_json, status, attempts, max_attempts, created_at, updated_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)
                         """,
-                ticketId, memberHash, action, fingerprint, orderSn, orderItemId, conversationId,
+                ticketId, memberHash, action, fingerprint, orderSn, orderItemId, conversationId, payloadJson,
                 WriteActionStatus.PENDING.name(), maxAttempts, Timestamp.from(now), Timestamp.from(now));
-        return findByTicketId(ticketId).orElseThrow(() -> new IllegalStateException("outbox insert missing: " + ticketId));
+        return findByTicketId(ticketId).orElseThrow(() -> new IllegalStateException("write_action_log insert missing: " + ticketId));
+    }
+
+    public boolean claimForReconcile(long id) {
+        int updated = jdbc.update(
+                """
+                        UPDATE write_action_log
+                        SET status = 'PENDING', updated_at = now()
+                        WHERE id = ? AND status = 'NEED_RECONCILE'
+                        """,
+                id);
+        return updated == 1;
     }
 
     public void markSuccess(long id, String resultRef) {
         jdbc.update(
                 """
-                        UPDATE write_action_outbox
+                        UPDATE write_action_log
                         SET status = 'SUCCESS', result_ref = ?, last_error = NULL,
                             attempts = attempts + 1, updated_at = now()
                         WHERE id = ?
@@ -110,22 +118,16 @@ public class WriteActionRepository {
         WriteActionStatus status = needReconcile ? WriteActionStatus.NEED_RECONCILE : WriteActionStatus.FAILED;
         jdbc.update(
                 """
-                        UPDATE write_action_outbox
+                        UPDATE write_action_log
                         SET status = ?, last_error = ?, attempts = attempts + 1, updated_at = now()
                         WHERE id = ?
                         """,
                 status.name(), error, id);
     }
 
-    public List<WriteActionRecord> findRetryable(int limit) {
-        return jdbc.query(
-                """
-                        SELECT * FROM write_action_outbox
-                        WHERE status IN ('FAILED', 'NEED_RECONCILE', 'PENDING')
-                          AND attempts < max_attempts
-                        ORDER BY updated_at ASC
-                        LIMIT ?
-                        """,
-                ROW, limit);
+    public int countNeedReconcile() {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM write_action_log WHERE status = 'NEED_RECONCILE'", Integer.class);
+        return count == null ? 0 : count;
     }
 }

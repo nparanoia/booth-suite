@@ -2,12 +2,21 @@ import axios from 'axios'
 
 const agentBase = () => import.meta.env.VITE_AGENT_BASE || '/agent'
 
+export interface AgentConfirmCard {
+  ticketId: string
+  action: string
+  orderSn: string
+  orderItemId?: number | null
+  reason?: string | null
+  summary?: string | null
+}
+
 export interface AgentChatBody {
   reply?: string
   conversationId?: string
   intent?: string
   sources?: string[]
-  confirm?: unknown
+  confirm?: AgentConfirmCard | null
   debug?: Record<string, unknown>
 }
 
@@ -29,10 +38,10 @@ export type AgentStreamHandlers = {
 
 function mapHttpError(status: number | undefined, raw: string): string {
   if (status === 401) return '请先登录后再使用客服'
-  if (status === 403) return '没有权限执行该操作'
+  if (status === 403) return raw || '没有权限执行该操作'
   if (status === 429) return raw || '客服繁忙，请稍后再试'
   if (status === 502 || status === 503 || status === 504) {
-    return '客服服务暂时不可用，请确认 booth-agent 已启动'
+    return raw || '客服服务暂时不可用，请确认 booth-agent 已启动'
   }
   if (!status) return '无法连接客服服务，请确认 booth-agent（默认 8091）已启动'
   return raw || `客服请求失败（${status}）`
@@ -42,7 +51,7 @@ export function agentErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
     const status = error.response?.status
     const data = error.response?.data as { message?: string; code?: number } | undefined
-    return mapHttpError(status, data?.message || error.message)
+    return mapHttpError(status, data?.message || '')
   }
   if (error instanceof TypeError) {
     return '无法连接客服服务，请确认 booth-agent（默认 8091）已启动'
@@ -163,6 +172,38 @@ export function postChatStream(
     }
   })()
   return controller
+}
+
+export async function confirmAgentAction(
+  token: string,
+  ticketId: string,
+): Promise<AgentChatBody> {
+  try {
+    const { data } = await axios.post(
+      `${agentBase()}/app/chat/confirm`,
+      { ticketId },
+      { headers: { Authorization: `Bearer ${token}` }, timeout: 30_000 },
+    )
+    return unwrapAgentResult<AgentChatBody>(data)
+  } catch (error) {
+    throw new Error(agentErrorMessage(error))
+  }
+}
+
+export async function discardAgentAction(
+  token: string,
+  ticketId: string,
+): Promise<AgentChatBody> {
+  try {
+    const { data } = await axios.post(
+      `${agentBase()}/app/chat/confirm/discard`,
+      { ticketId },
+      { headers: { Authorization: `Bearer ${token}` }, timeout: 15_000 },
+    )
+    return unwrapAgentResult<AgentChatBody>(data)
+  } catch (error) {
+    throw new Error(agentErrorMessage(error))
+  }
 }
 
 export async function cancelChatRun(token: string, runId: string): Promise<void> {

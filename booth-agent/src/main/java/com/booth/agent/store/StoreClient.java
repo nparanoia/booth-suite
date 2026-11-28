@@ -17,7 +17,7 @@ import java.util.Map;
 
 /**
  * 经 booth-cloud 网关调用前台接口。透传会员 Bearer，由网关鉴权。
- * 写售后经 WriteActionService（指纹/outbox）调用；工具层勿绕过直调。
+ * 写操作统一经 WriteActionService（确认卡 + 幂等日志）调用；工具层勿绕过直调。
  */
 @Component
 @RequiredArgsConstructor

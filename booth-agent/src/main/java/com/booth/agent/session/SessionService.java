@@ -112,7 +112,7 @@ public class SessionService {
         ChatResponse.ConfirmCard card = new ChatResponse.ConfirmCard(
                 ticket.ticketId(), ticket.action(), ticket.orderSn(), ticket.orderItemId(), ticket.reason(), summary);
         return ChatViews.build("rule", intent, memory.conversationId(),
-                summary + "\n请调用确认接口，ticketId=" + ticket.ticketId(),
+                summary + "\n为避免误操作，请点击下方确认卡中的「确认提交」按钮完成办理，或点击「取消」放弃。",
                 card, List.of(), List.of(), "CONFIRM_REQUIRED");
     }
 

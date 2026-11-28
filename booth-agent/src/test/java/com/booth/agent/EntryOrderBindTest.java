@@ -2,6 +2,7 @@ package com.booth.agent;
 
 import com.booth.agent.chat.ChatRequest;
 import com.booth.agent.chat.ChatResponse;
+import com.booth.agent.chat.ConfirmRequest;
 import com.booth.agent.support.Harness;
 import com.booth.agent.support.Props;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EntryOrderBindTest {
@@ -54,28 +54,36 @@ class EntryOrderBindTest {
     }
 
     @Test
-    @DisplayName("入口带单后下一句可沿用订单号直接退货")
+    @DisplayName("入口带单后下一句可沿用订单号出退货确认卡")
     void followUpAfterBind() {
         harness.fakeStore.status = "COMPLETED";
         harness.orchestrator.chat("Bearer member-a",
                 new ChatRequest(null, "entry-follow", ORDER, "return"));
-        ChatResponse applied = harness.orchestrator.chat("Bearer member-a",
+        ChatResponse prepared = harness.orchestrator.chat("Bearer member-a",
                 new ChatRequest("申请退货", "entry-follow"));
-        assertNull(applied.confirm());
-        assertTrue(applied.reply().contains("售后已提交") || applied.reply().contains("9001"));
+        assertNotNull(prepared.confirm());
+        assertEquals(0, harness.fakeStore.applies.get());
+
+        ChatResponse confirmed = harness.orchestrator.confirm("Bearer member-a",
+                new ConfirmRequest(prepared.confirm().ticketId()));
+        assertTrue(confirmed.reply().contains("售后已提交") || confirmed.reply().contains("9001"));
         assertEquals(1, harness.fakeStore.applies.get());
     }
 
     @Test
-    @DisplayName("带单同时带正文：先绑定再直接办理")
+    @DisplayName("带单同时带正文：先绑定再出确认卡")
     void bindThenUserMessage() {
         harness.fakeStore.status = "COMPLETED";
         ChatResponse response = harness.orchestrator.chat("Bearer member-a",
                 new ChatRequest("申请退货", "entry-msg", ORDER, "return"));
-        assertNull(response.confirm());
-        assertTrue(response.reply().contains("售后已提交") || response.reply().contains("9001"));
+        assertNotNull(response.confirm());
         assertFalse(Boolean.TRUE.equals(response.debug().get("entryBound")));
         assertEquals(ORDER, harness.session.load("member-a", "entry-msg").orderSn());
+        assertEquals(0, harness.fakeStore.applies.get());
+
+        ChatResponse confirmed = harness.orchestrator.confirm("Bearer member-a",
+                new ConfirmRequest(response.confirm().ticketId()));
+        assertTrue(confirmed.reply().contains("售后已提交") || confirmed.reply().contains("9001"));
         assertEquals(1, harness.fakeStore.applies.get());
     }
 }

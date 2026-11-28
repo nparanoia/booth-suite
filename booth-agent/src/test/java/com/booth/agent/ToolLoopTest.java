@@ -63,6 +63,19 @@ class ToolLoopTest {
     }
 
     @Test
+    @DisplayName("写准备工具超时不自动重试")
+    void writePrepToolDoesNotRetryOnTimeout() {
+        harness.fakeStore.timeoutsLeft.set(2);
+        StepLog step = harness.executor.run(harness.executor.newTurn(), ToolNames.PREPARE_RETURN,
+                Map.of("orderSn", ORDER), context());
+        assertEquals("TIMEOUT", step.errorKind());
+        assertEquals(1, step.attempts());
+        assertFalse(step.retried());
+        assertEquals(1, harness.fakeStore.gets.get());
+        assertEquals(0, harness.fakeStore.applies.get());
+    }
+
+    @Test
     @DisplayName("401 立即停止")
     void authStopsImmediately() {
         harness.fakeStore.unauthorized = true;
@@ -178,14 +191,16 @@ class ToolLoopTest {
     }
 
     @Test
-    @DisplayName("模型调用退货工具后直接写商城")
-    void modelPrepareWritesDirectly() {
+    @DisplayName("模型调用退货工具只出确认卡，不直写商城")
+    void modelPrepareReturnsConfirmCard() {
         harness.model.enqueue(tool("prepare_return", "{\"orderSn\":\"" + ORDER + "\"}"));
         harness.model.enqueue(new ModelReply("售后已提交", List.of()));
         ChatResponse response = harness.orchestrator.chat(bearer(), new ChatRequest("我要退货 " + ORDER, "conv-prep"));
-        assertNull(response.confirm());
-        assertTrue(response.reply().contains("售后已提交") || response.reply().contains("9001"));
-        assertEquals(1, harness.fakeStore.applies.get());
+        assertNotNull(response.confirm());
+        assertEquals("APPLY_RETURN", response.confirm().action());
+        assertEquals("CONFIRM_REQUIRED", response.debug().get("stoppedReason"));
+        assertTrue(response.reply().contains("待确认"));
+        assertEquals(0, harness.fakeStore.applies.get());
     }
 
     @Test

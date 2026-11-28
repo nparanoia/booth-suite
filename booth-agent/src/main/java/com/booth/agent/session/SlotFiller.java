@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 public final class SlotFiller {
 
     private static final Pattern ORDER_SN = Pattern.compile("(20\\d{16,}|\\d{18,})");
+    private static final Pattern ORDER_ITEM_ID = Pattern.compile("(?:明细编号|明细id|明细ID|明细|商品编号|orderItemId)[：:\\s#]*(\\d{1,12})");
     /** 显式「手机/电话」优先，避免订单号里嵌套的 1xxxxxxxxxx 被当成手机。 */
     private static final Pattern PHONE_LABELED = Pattern.compile("(?:手机|电话|联系方式)[：:\\s]*(1\\d{10})");
     /** 独立 11 位号段：两侧不能再贴数字（挡住订单号内部假阳性）。 */
@@ -33,6 +34,22 @@ public final class SlotFiller {
         }
         Matcher matcher = ORDER_SN.matcher(message.trim());
         return matcher.find() ? matcher.group(1) : null;
+    }
+
+    public static Long extractOrderItemId(String message) {
+        if (!StringUtils.hasText(message)) {
+            return null;
+        }
+        Matcher matcher = ORDER_ITEM_ID.matcher(message.trim());
+        if (!matcher.find()) {
+            return null;
+        }
+        try {
+            long parsed = Long.parseLong(matcher.group(1));
+            return parsed > 0 ? parsed : null;
+        } catch (NumberFormatException exception) {
+            return null;
+        }
     }
 
     /** 整句几乎只是一个订单号（用户在补槽）。 */

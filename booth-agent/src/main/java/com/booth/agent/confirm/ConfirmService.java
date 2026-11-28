@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -72,6 +73,22 @@ public class ConfirmService {
             store.delete(FP_PREFIX + ticket.memberTokenHash() + ":" + ticket.paramFingerprint());
         }
         return ticket;
+    }
+
+    public Optional<ConfirmTicket> discard(String memberToken, String ticketId) {
+        String json = store.get(PREFIX + ticketId);
+        if (json == null) {
+            return Optional.empty();
+        }
+        ConfirmTicket ticket = fromJson(json);
+        if (!ticket.memberTokenHash().equals(Tokens.fingerprint(memberToken))) {
+            throw new ApiException(403, 40301, "确认单与当前登录不一致");
+        }
+        store.delete(PREFIX + ticketId);
+        if (StringUtils.hasText(ticket.paramFingerprint())) {
+            store.delete(FP_PREFIX + ticket.memberTokenHash() + ":" + ticket.paramFingerprint());
+        }
+        return Optional.of(ticket);
     }
 
     private String toJson(ConfirmTicket ticket) {
