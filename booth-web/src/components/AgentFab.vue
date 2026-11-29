@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useUiStore } from '@/stores/ui'
 
+const route = useRoute()
 const router = useRouter()
 const user = useUserStore()
 const ui = useUiStore()
@@ -18,7 +19,13 @@ function openSupport() {
 </script>
 
 <template>
-  <button class="fab" type="button" aria-label="店内客服" @click="openSupport">
+  <button
+    v-if="route.path !== '/support'"
+    class="fab"
+    type="button"
+    aria-label="店内客服"
+    @click="openSupport"
+  >
     客服
   </button>
 </template>

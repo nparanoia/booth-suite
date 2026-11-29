@@ -73,14 +73,17 @@ onMounted(async () => {
 
   <section class="container section">
     <div class="section-head">
-      <h2>本店货架</h2>
-      <RouterLink to="/search">更多</RouterLink>
+      <div class="title-group">
+        <h2>本店货架</h2>
+        <span v-if="products.length" class="count-tag">精选自营 · 共 {{ products.length }} 款</span>
+      </div>
+      <RouterLink to="/search">查看全部 ›</RouterLink>
     </div>
     <div v-if="loading" class="empty">加载中…</div>
     <div v-else-if="error && !products.length" class="empty">{{ error }}</div>
     <div v-else-if="!products.length" class="empty">暂无上架商品</div>
     <div v-else class="grid">
-      <ProductCard v-for="p in products" :key="p.id" :product="p" dense />
+      <ProductCard v-for="p in products" :key="p.id" :product="p" />
     </div>
   </section>
 </template>
@@ -97,7 +100,7 @@ onMounted(async () => {
 }
 .hero {
   display: flex;
-  height: clamp(380px, 42vw, 480px);
+  height: clamp(310px, 28vw, 348px);
   border-radius: 6px;
   overflow: hidden;
   background: #111;
@@ -119,22 +122,31 @@ onMounted(async () => {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
+}
+.title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.count-tag {
+  font-size: .82rem;
+  color: var(--muted);
 }
 .section-head h2 {
   margin: 0;
-  font-size: 1.2rem;
-  font-weight: 600;
+  font-size: 1.25rem;
+  font-weight: 700;
 }
-.section-head a { color: var(--muted); }
+.section-head a { color: var(--muted); font-size: .9rem; }
 .section-head a:hover { color: var(--brand); }
 .grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
 }
 @media (max-width: 1100px) {
-  .grid { grid-template-columns: repeat(4, 1fr); }
+  .grid { grid-template-columns: repeat(3, 1fr); }
 }
 @media (max-width: 900px) {
   .hero { height: auto; min-height: 280px; }

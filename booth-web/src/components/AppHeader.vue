@@ -37,7 +37,7 @@ function search() {
         <RouterLink to="/category">分类</RouterLink>
         <RouterLink to="/seckill">秒杀</RouterLink>
         <RouterLink to="/coupons">领券</RouterLink>
-        <RouterLink to="/support">店员</RouterLink>
+        <RouterLink to="/support">客服</RouterLink>
         <RouterLink to="/cart" class="cart-link">
           购物车
           <em v-if="cart.count">{{ cart.count > 99 ? '99+' : cart.count }}</em>

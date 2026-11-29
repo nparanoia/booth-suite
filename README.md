@@ -6,11 +6,28 @@
 
 本地 Docker Compose 即可联调；默认配置仅用于本机演示。
 
-<p align="center">
-  <img src="assets/home.png" width="32%" alt="Storefront" />
-  <img src="assets/support.png" width="32%" alt="Support chat" />
-  <img src="assets/admin.png" width="32%" alt="Admin" />
-</p>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/home.png" alt="Storefront home" /><br />
+      <sub><b>商城首页</b> · 分类导航 / 热销轮播 / 精选货架</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/support.png" alt="Support chat with RAG sources and confirm card" /><br />
+      <sub><b>智能客服</b> · 政策来源溯源 / 写操作二次确认卡</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/admin.png" alt="Admin dashboard" /><br />
+      <sub><b>运营管理台</b> · 今日店况 / 成交趋势 / 订单状态分布</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/ops.png" alt="Agent operations console" /><br />
+      <sub><b>客服运营台</b> · 指标统计 / 对话取证 / 知识库 / 核销</sub>
+    </td>
+  </tr>
+</table>
 
 ## 系统架构
 

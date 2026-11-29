@@ -360,7 +360,10 @@ onBeforeUnmount(() => {
           {{ o.orderSn.slice(-6) }} · {{ orderStatusLabel(o.status) }}
         </button>
       </div>
-      <p v-if="streamHint" class="hint muted">{{ streamHint }}</p>
+      <div v-if="streamHint" class="hint">
+        <span class="pulse-dot" aria-hidden="true" />
+        <span>{{ streamHint }}</span>
+      </div>
       <div ref="logEl" class="log">
         <div v-for="(m, i) in messages" :key="i" class="bubble" :class="m.role">
           <div>{{ m.text }}</div>
@@ -426,9 +429,10 @@ onBeforeUnmount(() => {
       </form>
       <div class="quick">
         <button type="button" :disabled="busy" @click="quick('七天无理由怎么退')">问退货政策</button>
+        <button type="button" :disabled="busy" @click="quick('快递收到破损怎么处理')">破损理赔</button>
         <button type="button" :disabled="busy" @click="quick('我的售后')">我的售后</button>
-        <button type="button" :disabled="busy" @click="quick('转人工')">店主电话</button>
         <button type="button" :disabled="busy" @click="quick('帮我改收货地址')">改地址</button>
+        <button type="button" :disabled="busy" @click="quick('转人工')">店主电话</button>
         <RouterLink to="/orders">订单列表</RouterLink>
       </div>
     </div>
@@ -462,10 +466,26 @@ h1 { margin: 0; font-size: 1.2rem; }
   border-bottom: 1px solid var(--line);
 }
 .hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
-  padding: 6px 16px;
-  font-size: 0.85rem;
-  border-bottom: 1px solid var(--line);
+  padding: 7px 16px;
+  font-size: 0.84rem;
+  color: #9a3412;
+  background: #fff7ed;
+  border-bottom: 1px solid #fed7aa;
+}
+.pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
 }
 .chip {
   border: 1px solid var(--line);
@@ -496,12 +516,14 @@ h1 { margin: 0; font-size: 1.2rem; }
 .bubble.bot { align-self: flex-start; background: #fff; border: 1px solid var(--line); }
 .bubble.sys { align-self: center; background: transparent; color: #888; font-size: 0.85rem; }
 .confirm-card {
-  margin-top: 10px;
-  padding: 10px 12px;
-  border: 1px solid #e5c07b;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid #f59e0b;
+  border-left: 4px solid #d97706;
   background: #fffbeb;
   border-radius: 10px;
   font-size: 0.88rem;
+  box-shadow: 0 2px 8px rgba(217, 119, 6, 0.08);
 }
 .confirm-head {
   display: flex;

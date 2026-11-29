@@ -62,6 +62,7 @@ const data = ref<OpsSummary | null>(null)
 const error = ref('')
 const loading = ref(true)
 const bars = ref<{ label: string; value: number; height: string }[]>([])
+const activeTab = ref<'overview' | 'chats' | 'knowledge' | 'reconcile'>('overview')
 
 const chatQuery = ref({ conversationId: '', memberHash: '', orderSn: '' })
 const chats = ref<TranscriptRow[]>([])
@@ -204,56 +205,104 @@ onMounted(load)
 
 <template>
   <div>
-    <h1 style="margin:0 0 16px;font-size:1.35rem">客服助手</h1>
-    <p class="muted" style="margin-top:-8px">
-      需管理员 Token · 对话取证保留约 {{ data?.chatRetentionDays || '—' }} 天 · 店主电话 {{ data?.humanPhone || '—' }}
-      · 写熔断 {{ data?.writeCircuitOpen ? '开' : '关' }}
-      · 改地址 {{ data?.changeAddressEnabled ? '开' : '关' }}
-      · 转人工 {{ data?.humanTransferEnabled ? '开' : '关' }}
-      · 待核对写操作 {{ data?.pendingReconcile ?? 0 }}
-    </p>
-    <div class="admin-toolbar">
-      <button class="btn" type="button" @click="load">刷新</button>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap">
+      <h1 style="margin:0;font-size:1.35rem">客服助手运营台</h1>
+      <button class="btn" type="button" @click="load">刷新数据</button>
     </div>
+
+    <div class="status-pills">
+      <span class="status-pill">取证保留 {{ data?.chatRetentionDays || '—' }} 天</span>
+      <span class="status-pill">店主电话 {{ data?.humanPhone || '—' }}</span>
+      <span class="status-pill" :class="{ warn: data?.writeCircuitOpen }">
+        写熔断：{{ data?.writeCircuitOpen ? '开启' : '正常' }}
+      </span>
+      <span class="status-pill">改地址：{{ data?.changeAddressEnabled ? '开启' : '关闭' }}</span>
+      <span class="status-pill">转人工：{{ data?.humanTransferEnabled ? '开启' : '关闭' }}</span>
+      <span class="status-pill" :class="{ warn: (data?.pendingReconcile ?? 0) > 0 }">
+        待核对写操作：{{ data?.pendingReconcile ?? 0 }}
+      </span>
+    </div>
+
     <div v-if="loading" class="empty">加载中…</div>
     <div v-else-if="error" class="admin-card">
       <p>{{ error }}</p>
       <p class="muted">请确认已管理员登录，且 booth-agent、商城网关可用。</p>
     </div>
     <template v-else>
-      <div class="stat-grid">
-        <div v-for="b in bars" :key="b.label" class="stat">
-          <div class="n">{{ b.value }}</div>
-          <div class="l">{{ b.label }}</div>
-        </div>
+      <div class="admin-tabs" role="tablist">
+        <button
+          type="button"
+          class="admin-tab"
+          :class="{ active: activeTab === 'overview' }"
+          @click="activeTab = 'overview'"
+        >
+          指标概览
+        </button>
+        <button
+          type="button"
+          class="admin-tab"
+          :class="{ active: activeTab === 'chats' }"
+          @click="activeTab = 'chats'"
+        >
+          对话取证
+        </button>
+        <button
+          type="button"
+          class="admin-tab"
+          :class="{ active: activeTab === 'knowledge' }"
+          @click="activeTab = 'knowledge'"
+        >
+          知识库管理（{{ knowledge.length }}）
+        </button>
+        <button
+          type="button"
+          class="admin-tab"
+          :class="{ active: activeTab === 'reconcile' }"
+          @click="activeTab = 'reconcile'"
+        >
+          写操作核销
+          <span v-if="reconcileList.length" class="tab-badge">{{ reconcileList.length }}</span>
+        </button>
       </div>
-      <section class="admin-card">
-        <h2 style="margin:0 0 8px;font-size:1rem">今日指标</h2>
-        <div class="bars">
-          <div v-for="b in bars" :key="b.label" class="bar-col">
-            <div class="bar" :style="{ height: b.height }" />
-            <span>{{ b.label }}</span>
+
+      <template v-if="activeTab === 'overview'">
+        <div class="stat-grid">
+          <div v-for="b in bars" :key="b.label" class="stat">
+            <div class="n">{{ b.value }}</div>
+            <div class="l">{{ b.label }}</div>
           </div>
         </div>
-      </section>
-      <section class="admin-card" style="margin-top:14px">
-        <h2 style="margin:0 0 12px;font-size:1rem">工具调用次数</h2>
-        <table class="admin-table">
-          <thead><tr><th>工具</th><th>次数</th></tr></thead>
-          <tbody>
-            <tr v-for="(n, name) in (data?.tools || {})" :key="name">
-              <td>{{ name }}</td>
-              <td>{{ n }}</td>
-            </tr>
-            <tr v-if="!Object.keys(data?.tools || {}).length">
-              <td colspan="2" class="muted">暂无</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
+        <div class="chart-wrap">
+          <section class="admin-card">
+            <h2 style="margin:0 0 8px;font-size:1rem">今日指标分布</h2>
+            <div class="bars" style="grid-template-columns: repeat(8, 1fr)">
+              <div v-for="b in bars" :key="b.label" class="bar-col">
+                <span class="bar-val">{{ b.value }}</span>
+                <div class="bar" :style="{ height: b.height }" />
+                <span>{{ b.label }}</span>
+              </div>
+            </div>
+          </section>
+          <section class="admin-card">
+            <h2 style="margin:0 0 12px;font-size:1rem">工具调用次数</h2>
+            <table class="admin-table">
+              <thead><tr><th>工具</th><th>次数</th></tr></thead>
+              <tbody>
+                <tr v-for="(n, name) in (data?.tools || {})" :key="name">
+                  <td>{{ name }}</td>
+                  <td>{{ n }}</td>
+                </tr>
+                <tr v-if="!Object.keys(data?.tools || {}).length">
+                  <td colspan="2" class="muted">暂无工具调用记录</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+        </div>
+      </template>
 
-      <section class="admin-card" style="margin-top:14px">
-        <h2 style="margin:0 0 12px;font-size:1rem">对话取证</h2>
+      <section v-else-if="activeTab === 'chats'" class="admin-card">
+        <h2 style="margin:0 0 12px;font-size:1rem">对话取证查询</h2>
         <div class="admin-toolbar" style="margin-bottom:10px">
           <input v-model="chatQuery.conversationId" placeholder="conversationId" />
           <input v-model="chatQuery.memberHash" placeholder="memberHash" />
@@ -277,7 +326,7 @@ onMounted(load)
         </table>
       </section>
 
-      <section class="admin-card" style="margin-top:14px">
+      <section v-else-if="activeTab === 'knowledge'" class="admin-card">
         <h2 style="margin:0 0 12px;font-size:1rem">知识 / 活动补库</h2>
         <div class="kb-form">
           <input v-model="kbForm.source" placeholder="source 如 activity-618.md" />
@@ -306,7 +355,7 @@ onMounted(load)
         </table>
       </section>
 
-      <section class="admin-card" style="margin-top:14px">
+      <section v-else-if="activeTab === 'reconcile'" class="admin-card">
         <h2 style="margin:0 0 12px;font-size:1rem">待核对写操作（超时人工核销）</h2>
         <table class="admin-table">
           <thead>

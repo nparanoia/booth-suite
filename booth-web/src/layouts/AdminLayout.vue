@@ -37,11 +37,8 @@ async function logout() {
     <aside class="admin-side">
       <div class="admin-brand">
         <span class="dot">店</span>
-        <span>{{ brand }} 店主</span>
+        <span>{{ brand }} 管理台</span>
       </div>
-      <p class="perm-hint muted">
-        演示默认超管（全部权限）。菜单按权限码过滤；接口仍做服务端鉴权。
-      </p>
       <nav class="admin-nav">
         <RouterLink v-for="item in nav.filter((n) => n.show)" :key="item.to" :to="item.to">
           {{ item.label }}
@@ -52,8 +49,9 @@ async function logout() {
     </aside>
     <div class="admin-main">
       <header class="admin-top">
-        <strong>店主后台 · 一个人也能管</strong>
-        <div style="display:flex;gap:12px;align-items:center">
+        <strong>Booth 运营管理台</strong>
+        <div style="display:flex;gap:10px;align-items:center">
+          <span class="role-pill">{{ admin.can('*') ? 'RBAC · 超级管理员' : 'RBAC · 运营账号' }}</span>
           <span class="muted">{{ admin.displayName }}</span>
           <button class="btn ghost" type="button" style="padding:6px 14px" @click="logout">退出</button>
         </div>
@@ -67,9 +65,4 @@ async function logout() {
 </template>
 
 <style scoped>
-.perm-hint {
-  margin: 0 12px 8px;
-  font-size: 0.75rem;
-  line-height: 1.35;
-}
 </style>

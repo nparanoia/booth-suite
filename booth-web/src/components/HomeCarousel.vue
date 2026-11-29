@@ -13,6 +13,7 @@ export interface Slide {
   cta: string
   to: string
   pic?: string | null
+  badges?: string[]
 }
 
 const props = defineProps<{
@@ -35,6 +36,7 @@ const slides = computed<Slide[]>(() => {
       desc: '精选上架，从逛到售后一条链路走完。',
       cta: '逛本店',
       to: '/category',
+      pic: tops[0]?.pic || '/images/products/p2.jpg',
     },
     {
       id: 'coupon',
@@ -44,6 +46,7 @@ const slides = computed<Slide[]>(() => {
       desc: '本店满减券随到随领，结算时自动抵扣。',
       cta: '去领券',
       to: '/coupons',
+      badges: ['全场通用满减', '结算智能匹配', '取消订单自动退回'],
     },
     {
       id: 'seckill',
@@ -53,15 +56,17 @@ const slides = computed<Slide[]>(() => {
       desc: '限时价库存不多，先到先得。',
       cta: '看秒杀',
       to: '/seckill',
+      badges: ['Redis 原子锁库存', '单人限购防护', '超时自动归还名额'],
     },
     {
       id: 'support',
       tone: 'mint',
       eyebrow: '店内客服',
-      title: '查单、退货、取消付款',
-      desc: '查单、退货、改地址可在对话里直接办。',
-      cta: '问店员',
+      title: '查单 · 问政策 · 售后确认办',
+      desc: '查单、问政策、售后改址经确认卡核验后办理。',
+      cta: '咨询客服',
       to: '/support',
+      badges: ['政策来源可溯源', '高危操作确认卡隔离', '异常自动降级兜底'],
     },
   ]
   tops.forEach((p, i) => {
@@ -113,6 +118,13 @@ watch(slides, () => {
   start()
 })
 
+function onPicError(e: Event) {
+  const img = e.target as HTMLImageElement | null
+  if (img && !img.src.endsWith('/images/products/fallback.svg')) {
+    img.src = '/images/products/fallback.svg'
+  }
+}
+
 onMounted(start)
 onUnmounted(stop)
 </script>
@@ -134,7 +146,10 @@ onUnmounted(stop)
             <RouterLink class="btn" :to="s.to">{{ s.cta }}</RouterLink>
           </div>
           <div class="art" aria-hidden="true">
-            <img v-if="s.pic" class="product" :src="s.pic" alt="" />
+            <img v-if="s.pic" class="product" :src="s.pic" alt="" @error="onPicError" />
+            <div v-else-if="s.badges?.length" class="feature-card">
+              <span v-for="b in s.badges" :key="b" class="feature-tag">{{ b }}</span>
+            </div>
             <div v-else class="blob" />
           </div>
         </div>
@@ -179,7 +194,7 @@ onUnmounted(stop)
   align-items: center;
   gap: 20px;
   height: 100%;
-  padding: 36px 48px 48px 40px;
+  padding: 32px 68px 44px 68px;
   box-sizing: border-box;
 }
 .copy { max-width: 28rem; }
@@ -226,8 +241,26 @@ h2 {
   aspect-ratio: 1;
   object-fit: cover;
   border-radius: 20px;
-  box-shadow: 0 18px 48px rgba(0,0,0,.2);
-  background: rgba(255,255,255,.35);
+  box-shadow: 0 18px 48px rgba(0,0,0,.22);
+  background: #f6f5f3;
+}
+.feature-card {
+  width: min(100%, 270px);
+  padding: 20px;
+  border-radius: 20px;
+  background: rgba(255,255,255,.14);
+  border: 1px solid rgba(255,255,255,.24);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.feature-tag {
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: rgba(255,255,255,.18);
+  font-size: .88rem;
+  font-weight: 500;
 }
 .orange { background: linear-gradient(135deg, #ff8a3d, #ff6700 55%, #c2410c); color: #fff; }
 .ink { background: linear-gradient(135deg, #1f2937, #111827 60%, #000); color: #fff; }

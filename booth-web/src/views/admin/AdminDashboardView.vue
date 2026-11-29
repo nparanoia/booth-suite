@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import * as adminApi from '@/api/admin'
-import { money, orderStatusLabel } from '@/utils/format'
+import { money, orderStatusLabel, orderStatusTone } from '@/utils/format'
 import { useUiStore } from '@/stores/ui'
 import type { OrderSummary, ProductListItem } from '@/types/api'
 import type { MemberAdmin, ReturnApply } from '@/api/admin'
@@ -89,9 +89,10 @@ onMounted(async () => {
 
       <div class="chart-wrap">
         <section class="admin-card">
-          <h2 style="margin:0 0 8px;font-size:1rem">近 7 日成交额（抽样页）</h2>
+          <h2 style="margin:0 0 8px;font-size:1rem">近 7 日成交额</h2>
           <div class="bars">
             <div v-for="b in amountBars" :key="b.label" class="bar-col">
+              <span class="bar-val">{{ b.value > 0 ? `¥${Math.round(b.value)}` : '0' }}</span>
               <div class="bar" :style="{ height: b.height }" :title="`¥${money(b.value)}`" />
               <span>{{ b.label }}</span>
             </div>
@@ -101,6 +102,7 @@ onMounted(async () => {
           <h2 style="margin:0 0 8px;font-size:1rem">订单状态分布</h2>
           <div class="bars">
             <div v-for="b in statusBars" :key="b.key" class="bar-col">
+              <span class="bar-val">{{ b.value }}</span>
               <div class="bar" :style="{ height: b.height }" :title="String(b.value)" />
               <span>{{ b.label }}</span>
             </div>
@@ -119,7 +121,7 @@ onMounted(async () => {
               <td>
                 <RouterLink :to="`/admin/orders?sn=${o.orderSn}`" style="color:var(--brand)">{{ o.orderSn }}</RouterLink>
               </td>
-              <td><span class="tag warn">{{ orderStatusLabel(o.status) }}</span></td>
+              <td><span class="tag" :class="orderStatusTone(o.status)">{{ orderStatusLabel(o.status) }}</span></td>
               <td>¥{{ money(o.payAmount) }}</td>
               <td class="muted">{{ o.createTime }}</td>
             </tr>

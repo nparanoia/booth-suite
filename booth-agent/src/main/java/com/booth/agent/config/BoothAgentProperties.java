@@ -1,6 +1,7 @@
 package com.booth.agent.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 import java.time.Duration;
 
@@ -98,6 +99,10 @@ public record BoothAgentProperties(
         }
 
         public record Embedding(String provider, String model, int dimensions, String baseUrl, String apiKey) {
+            @ConstructorBinding
+            public Embedding {
+            }
+
             public Embedding(String provider, String model, int dimensions) {
                 this(provider, model, dimensions, null, null);
             }

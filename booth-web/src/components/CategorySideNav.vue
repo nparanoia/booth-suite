@@ -40,11 +40,22 @@ function close() {
           class="row"
           :to="{ name: 'category', query: { id: c.id } }"
         >
-          <span class="name">{{ c.name }}</span>
+          <div class="label-col">
+            <span class="name">{{ c.name }}</span>
+            <span v-if="c.children?.length" class="sub-names">
+              {{ c.children.slice(0, 2).map((ch) => ch.name).join(' / ') }}
+            </span>
+          </div>
           <span class="arrow">›</span>
         </RouterLink>
       </li>
     </ul>
+
+    <div class="side-foot">
+      <RouterLink class="foot-link" to="/seckill">限时秒杀<span>›</span></RouterLink>
+      <RouterLink class="foot-link" to="/coupons">领券中心<span>›</span></RouterLink>
+      <RouterLink class="foot-link" to="/search">全部商品<span>›</span></RouterLink>
+    </div>
 
     <div v-if="active" class="panel" @mouseenter="open(active.id)">
       <div class="panel-head">
@@ -72,24 +83,41 @@ function close() {
   position: relative;
   width: 234px;
   flex-shrink: 0;
-  background: rgba(28, 25, 23, 0.72);
+  background: rgba(28, 25, 23, 0.86);
   color: #fff;
   z-index: 3;
+  display: flex;
+  flex-direction: column;
 }
 .list {
   list-style: none;
   margin: 0;
   padding: 12px 0;
-  height: 100%;
+  flex: 1;
+  overflow: hidden;
   box-sizing: border-box;
 }
 .row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 11px 18px 11px 22px;
+  padding: 10px 18px 10px 22px;
   color: #fff;
   font-size: .92rem;
+}
+.label-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding-right: 8px;
+}
+.sub-names {
+  font-size: .74rem;
+  color: rgba(255,255,255,.5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
 }
 .list li.on .row,
 .list li:hover .row {
@@ -100,10 +128,26 @@ function close() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding-right: 8px;
 }
 .arrow { opacity: .55; font-size: 1.1rem; line-height: 1; }
+.side-foot {
+  border-top: 1px solid rgba(255,255,255,.1);
+  padding: 8px 0 10px;
+}
+.foot-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 18px 7px 22px;
+  font-size: .84rem;
+  color: rgba(255,255,255,.78);
+}
+.foot-link:hover {
+  background: rgba(255,255,255,.08);
+  color: #ffd6b8;
+}
 .empty-hint {
+  flex: 1;
   padding: 24px 18px;
   color: rgba(255,255,255,.7);
   font-size: .9rem;

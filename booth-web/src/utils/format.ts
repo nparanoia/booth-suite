@@ -23,6 +23,14 @@ export function orderStatusLabel(status: string) {
   return ORDER_STATUS[status] || status
 }
 
+export function orderStatusTone(status: string): 'on' | 'warn' | 'off' | '' {
+  if (status === 'COMPLETED') return 'on'
+  if (status === 'WAIT_PAY' || status === 'WAIT_DELIVER' || status === 'DELIVERED' || status === 'WAIT_RECEIVE') {
+    return 'warn'
+  }
+  return ''
+}
+
 export const PAYMENT_STATUS: Record<string, string> = {
   WAIT_PAY: '待支付',
   SUCCESS: '支付成功',
@@ -36,6 +44,6 @@ export function paymentStatusLabel(status?: string | null) {
   return PAYMENT_STATUS[status] || status
 }
 
-export function placeholderPic(seed: string | number = 'qinglan') {
-  return `https://picsum.photos/seed/${encodeURIComponent(String(seed))}/600/600`
+export function placeholderPic(_seed: string | number = 'booth') {
+  return '/images/products/fallback.svg'
 }
