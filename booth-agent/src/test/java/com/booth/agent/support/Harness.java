@@ -16,6 +16,7 @@ import com.booth.agent.confirm.ConfirmStore;
 import com.booth.agent.intent.IntentRouter;
 import com.booth.agent.knowledge.KnowledgeService;
 import com.booth.agent.knowledge.NgramEmbedder;
+import com.booth.agent.knowledge.TextEmbedder;
 import com.booth.agent.llm.LlmClient;
 import com.booth.agent.llm.LlmToolLoop;
 import com.booth.agent.llm.MemberAssistantTools;
@@ -68,28 +69,36 @@ public final class Harness {
     public final JdbcTemplate jdbc;
 
     public Harness(BoothAgentProperties properties) throws IOException {
-        this(properties, new InMemoryConfirmStore(), new FakeStore(), null, null, null);
+        this(properties, new InMemoryConfirmStore(), new FakeStore(), null, null, null, new NgramEmbedder());
     }
 
     public Harness(BoothAgentProperties properties, ConfirmStore store, FakeStore fakeStore) throws IOException {
-        this(properties, store, fakeStore, null, null, null);
+        this(properties, store, fakeStore, null, null, null, new NgramEmbedder());
     }
 
     public Harness(BoothAgentProperties properties, ConfirmStore store, FakeStore fakeStore, LlmClient llmClient)
             throws IOException {
-        this(properties, store, fakeStore, llmClient, null, null);
+        this(properties, store, fakeStore, llmClient, null, null, new NgramEmbedder());
+    }
+
+    public Harness(BoothAgentProperties properties, ConfirmStore store, FakeStore fakeStore,
+                   LlmClient llmClient, TextEmbedder embedder) throws IOException {
+        this(properties, store, fakeStore, llmClient, null, null, embedder);
     }
 
     public static Harness withSpringAi(BoothAgentProperties properties, ChatClient chatClient) throws IOException {
-        return new Harness(properties, new InMemoryConfirmStore(), new FakeStore(), null, chatClient, null);
+        return new Harness(properties, new InMemoryConfirmStore(), new FakeStore(), null, chatClient, null,
+                new NgramEmbedder());
     }
 
     public static Harness withSpringAiModel(BoothAgentProperties properties, ChatModel chatModel) throws IOException {
-        return new Harness(properties, new InMemoryConfirmStore(), new FakeStore(), null, null, chatModel);
+        return new Harness(properties, new InMemoryConfirmStore(), new FakeStore(), null, null, chatModel,
+                new NgramEmbedder());
     }
 
     private Harness(BoothAgentProperties properties, ConfirmStore store, FakeStore fakeStore,
-                    LlmClient llmClient, ChatClient chatClient, ChatModel chatModel) throws IOException {
+                    LlmClient llmClient, ChatClient chatClient, ChatModel chatModel,
+                    TextEmbedder embedder) throws IOException {
         this.properties = properties;
         this.fakeStore = fakeStore;
         this.store = store;
@@ -98,7 +107,7 @@ public final class Harness {
         traces = new TraceService(store, mapper, ops);
         TestPg.ensureStarted();
         DataSource dataSource = new DriverManagerDataSource(TestPg.jdbcUrl(), TestPg.username(), TestPg.password());
-        knowledge = new KnowledgeService(properties, dataSource, new NgramEmbedder());
+        knowledge = new KnowledgeService(properties, dataSource, embedder == null ? new NgramEmbedder() : embedder);
         knowledge.load();
         jdbc = new JdbcTemplate(dataSource);
         writeActions = new WriteActionRepository(jdbc);

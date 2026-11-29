@@ -6,6 +6,7 @@ import com.booth.agent.common.Tokens;
 import com.booth.agent.common.ToolErrorKind;
 import com.booth.agent.common.ToolExecutionException;
 import com.booth.agent.config.BoothAgentProperties;
+import com.booth.agent.intent.IntentRouter;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -102,6 +103,14 @@ public class ToolExecutor {
             }
             return StepLog.stop(name, args, ToolErrorKind.REJECTED.name(), 0, false, true,
                     "写操作暂时关闭（熔断），请稍后再试或致电店主");
+        }
+        if (!tool.readOnly() && context != null && IntentRouter.blocksWrite(context.message())) {
+            if (!guard.tryAcquire()) {
+                return maxSteps(name, args);
+            }
+            audit(context, name, args, false, ToolErrorKind.REJECTED, 0);
+            return StepLog.stop(name, args, ToolErrorKind.REJECTED.name(), 0, false, true,
+                    "已按您的意思暂停操作，未生成确认单，也未修改订单。如需办理请明确告知，或随时询问政策与订单状态。");
         }
         if (context.run().cancelled()) {
             return cancelled(name, args, false);

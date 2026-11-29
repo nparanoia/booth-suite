@@ -13,10 +13,15 @@ import java.util.regex.Pattern;
 public class IntentRouter {
 
     private static final Pattern WRITE_NEGATION = Pattern.compile(
-            "(?:先别|别|不要|不用|不想|先不|暂不|无需|不必|不)(?:帮我|给我)?(?:去|再)?(?:取消|退货|退单|申请退货|申请售后|改地址|修改地址|更改地址|换地址|换个地址)");
+            "(?:先别|别|不要|不用|不想|先不|暂不|无需|不必|不)(?:帮我|给我)?(?:去|再)?(?:取消|退货|退单|申请退货|申请售后|申请|改地址|修改地址|更改地址|换地址|换个地址)");
     private static final Pattern INQUIRY_ACTION = Pattern.compile(
             "(?:能不能|可不可以|是否可以|能否|是否|支不支持|怎么|如何|还可以|还能|可以|能|支持).*(?:退货|售后|退|取消|改地址|修改地址|更改地址|换地址|换个地址)");
     private static final Pattern QUESTION_END = Pattern.compile(".*(?:吗|呢|\\?|？)\\s*$");
+
+    public static boolean blocksWrite(String message) {
+        String text = message == null ? "" : message.trim();
+        return negatesWrite(text) || looksLikeInquiry(text);
+    }
 
     public IntentDecision route(String message) {
         String text = message == null ? "" : message.trim();
@@ -25,11 +30,15 @@ public class IntentRouter {
         if (containsAny(text, "转人工", "人工客服", "找店主", "打电话", "联系店主", "真人客服", "人工服务")) {
             return new IntentDecision(IntentType.HUMAN, orderSn);
         }
-        if (containsAny(text, "退货政策", "七天无理由", "换货", "退款时效", "怎么退", "如何退", "退换货")
-                && !(containsAny(text, "申请", "帮我退", "我要退") && orderSn != null)) {
+        if (containsAny(text,
+                "退货政策", "七天无理由", "换货", "退款时效", "怎么退", "如何退", "退换货",
+                "运费险", "发票", "开票", "保修", "三包", "价保", "差价", "秒杀",
+                "优惠券", "积分", "原路退款", "海外仓", "跨境", "关税",
+                "门店", "自提", "批发", "代理", "破损", "丢件", "补发", "发错", "漏发")
+                && !(containsAny(text, "申请", "帮我退", "我要退", "帮我取消", "取消订单", "改地址", "改成", "改为") && orderSn != null)) {
             return new IntentDecision(IntentType.POLICY, orderSn);
         }
-        if (containsAny(text, "我的售后", "售后列表", "退货单", "售后单")) {
+        if (containsAny(text, "我的售后", "售后列表", "售后记录", "退货记录", "售后进度", "退货单", "售后单")) {
             return new IntentDecision(IntentType.RETURN_LIST, orderSn);
         }
         if (negatesWrite(text)) {
@@ -41,7 +50,7 @@ public class IntentRouter {
             if (orderSn != null) {
                 return new IntentDecision(IntentType.ORDER_QUERY, orderSn);
             }
-            if (containsAny(text, "退货", "售后", "换货", "运费险", "退")) {
+            if (containsAny(text, "退货", "售后", "换货", "运费险", "改地址", "修改地址", "地址", "优惠券", "发票", "退")) {
                 return new IntentDecision(IntentType.POLICY, null);
             }
             return new IntentDecision(IntentType.CHITCHAT, null);
@@ -61,7 +70,7 @@ public class IntentRouter {
                 || (orderSn != null && containsAny(text, "退货", "售后"))) {
             return new IntentDecision(IntentType.AFTER_SALE, orderSn);
         }
-        if (orderSn != null || containsAny(text, "查订单", "订单详情", "物流", "发货了吗", "到哪了")) {
+        if (orderSn != null || containsAny(text, "查订单", "订单详情", "订单进度", "我的订单", "物流", "发货了吗", "到哪了")) {
             return new IntentDecision(IntentType.ORDER_QUERY, orderSn);
         }
         return new IntentDecision(IntentType.CHITCHAT, orderSn);

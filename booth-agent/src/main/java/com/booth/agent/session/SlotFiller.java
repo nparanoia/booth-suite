@@ -24,6 +24,9 @@ public final class SlotFiller {
     private static final Pattern DETAIL_CHANGE = Pattern.compile("地址(?:改成|改为|换成)[：:\\s]*(.+)");
     /** 「地址上海市…」；`(?<!改)` 避免匹配「改地址」本身。 */
     private static final Pattern DETAIL_PLAIN = Pattern.compile("(?:详细地址|(?<!改)地址)[：:\\s]*(.+)");
+    /** 自然句无「收货人/手机」标签时兜底：地址改成 张三 13800138000 上海市… */
+    private static final Pattern UNLABELED_ADDRESS_TAIL = Pattern.compile(
+            "地址(?:改成|改为|换成)[：:\\s]*([\\u4e00-\\u9fa5A-Za-z·]{2,8})[\\s,，]+(1\\d{10})[\\s,，]+(.+)");
 
     private SlotFiller() {
     }
@@ -88,13 +91,23 @@ public final class SlotFiller {
             }
         }
         String address = null;
-        Matcher change = DETAIL_CHANGE.matcher(text);
-        if (change.find()) {
-            address = change.group(1).trim();
-        } else {
-            Matcher plain = DETAIL_PLAIN.matcher(text);
-            if (plain.find()) {
-                address = plain.group(1).trim();
+        if (!args.containsKey("receiverName")) {
+            Matcher unlabeled = UNLABELED_ADDRESS_TAIL.matcher(text);
+            if (unlabeled.find()) {
+                args.put("receiverName", unlabeled.group(1).trim());
+                args.putIfAbsent("receiverPhone", unlabeled.group(2));
+                address = unlabeled.group(3).trim();
+            }
+        }
+        if (address == null) {
+            Matcher change = DETAIL_CHANGE.matcher(text);
+            if (change.find()) {
+                address = change.group(1).trim();
+            } else {
+                Matcher plain = DETAIL_PLAIN.matcher(text);
+                if (plain.find()) {
+                    address = plain.group(1).trim();
+                }
             }
         }
         if (address != null) {

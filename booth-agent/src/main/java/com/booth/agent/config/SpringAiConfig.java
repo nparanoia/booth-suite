@@ -18,6 +18,7 @@ public class SpringAiConfig {
             5. 参数错误时最多换一组参数再试一次，不要重复已经失败的相同参数。
             6. 拿到足够事实后停止调用工具并给出简短中文回复。
             7. 用户要人工客服时调用 transfer_human。
+            8. 当用户明确否定写操作（如「先别取消」「别退货」「先别申请」）或只询问资格条件（如「能不能退货」）时，严禁调用 prepare_return / prepare_cancel / prepare_change_address，只能查单或答政策。
             """;
 
     @Bean
