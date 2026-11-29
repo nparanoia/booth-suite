@@ -71,10 +71,10 @@ public class OpenAiCompatibleClient implements LlmClient {
 
     static String completionsUrl(String baseUrl) {
         String base = baseUrl == null ? "" : baseUrl.trim();
-        if (base.endsWith("/")) {
+        while (base.endsWith("/")) {
             base = base.substring(0, base.length() - 1);
         }
-        if (base.endsWith("/v1")) {
+        if (base.matches(".*/v\\d+$")) {
             return base + "/chat/completions";
         }
         return base + "/v1/chat/completions";

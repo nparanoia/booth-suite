@@ -18,11 +18,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OpenAiEmbeddingClientTest {
 
     @Test
-    void embeddingsUrlAppendsV1Once() {
+    void embeddingsUrlAppendsV1OnceAndSupportsVersionedPaths() {
         assertEquals("https://api.openai.com/v1/embeddings",
                 OpenAiEmbeddingClient.embeddingsUrl("https://api.openai.com"));
         assertEquals("https://api.openai.com/v1/embeddings",
                 OpenAiEmbeddingClient.embeddingsUrl("https://api.openai.com/v1"));
+        assertEquals("https://open.bigmodel.cn/api/paas/v4/embeddings",
+                OpenAiEmbeddingClient.embeddingsUrl("https://open.bigmodel.cn/api/paas/v4"));
+        assertEquals("https://open.bigmodel.cn/api/paas/v4/embeddings",
+                OpenAiEmbeddingClient.embeddingsUrl("https://open.bigmodel.cn/api/paas/v4/"));
     }
 
     @Test

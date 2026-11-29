@@ -70,7 +70,7 @@ public final class OpenAiEmbeddingClient implements TextEmbedder {
         while (base.endsWith("/")) {
             base = base.substring(0, base.length() - 1);
         }
-        if (base.endsWith("/v1")) {
+        if (base.matches(".*/v\\d+$")) {
             return base + "/embeddings";
         }
         return base + "/v1/embeddings";

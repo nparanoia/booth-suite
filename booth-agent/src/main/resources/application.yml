@@ -69,6 +69,7 @@ spring.ai:
     api-key: ${OPENAI_API_KEY:sk-local-disabled}
     base-url: ${OPENAI_BASE_URL:https://api.openai.com}
     chat:
+      completions-path: ${OPENAI_CHAT_COMPLETIONS_PATH:/v1/chat/completions}
       options:
         model: ${OPENAI_CHAT_MODEL:gpt-4o-mini}
         temperature: 0.0

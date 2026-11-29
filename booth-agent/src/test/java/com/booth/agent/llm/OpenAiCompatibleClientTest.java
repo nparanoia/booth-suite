@@ -18,13 +18,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OpenAiCompatibleClientTest {
 
     @Test
-    void completionsUrlAppendsV1Once() {
+    void completionsUrlAppendsV1OnceAndSupportsVersionedPaths() {
         assertEquals("https://api.openai.com/v1/chat/completions",
                 OpenAiCompatibleClient.completionsUrl("https://api.openai.com"));
         assertEquals("https://api.openai.com/v1/chat/completions",
                 OpenAiCompatibleClient.completionsUrl("https://api.openai.com/v1"));
         assertEquals("http://127.0.0.1:9/v1/chat/completions",
                 OpenAiCompatibleClient.completionsUrl("http://127.0.0.1:9/"));
+        assertEquals("https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                OpenAiCompatibleClient.completionsUrl("https://open.bigmodel.cn/api/paas/v4"));
+        assertEquals("https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                OpenAiCompatibleClient.completionsUrl("https://open.bigmodel.cn/api/paas/v4/"));
     }
 
     @Test

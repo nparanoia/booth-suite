@@ -56,6 +56,7 @@ services:
       # 空字符串会覆盖 yml 默认并触发 Spring AI 强校验；无密钥时用占位并关 LLM
       OPENAI_API_KEY: ${OPENAI_API_KEY:-sk-local-disabled}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com}
+      OPENAI_CHAT_COMPLETIONS_PATH: ${OPENAI_CHAT_COMPLETIONS_PATH:-/v1/chat/completions}
       OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-gpt-4o-mini}
       OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
       OPENAI_EMBEDDING_BASE_URL: ${OPENAI_EMBEDDING_BASE_URL:-}
