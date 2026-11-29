@@ -15,7 +15,7 @@
 ### 1. 交易底座（`booth-cloud`）
 
 - **下单一致性与逆序补偿**：一次性防重 Token（Redis `getAndDelete` 原子消费）+ 实时算价 + 锁优惠券 + 扣积分 + 条件更新防超卖锁库存（`stock - lock_stock >= n`）；任意远程步骤或本地落库失败按相反顺序补偿，并配孤儿锁（5 分钟未落库）、优惠券、积分定时对账任务。
-- **本地消息表（Transactional Outbox）**：订单超时延迟消息、支付/关单/收货事件与业务表同事务落库，注册 `afterCommit` 投递；结合 RabbitMQ Publisher Confirm / Mandatory Return 回调与 CAS 抢占 + 指数退避重试，超过重试上限进入人工/告警终态，消费端失败进死信队列。
+- **本地消息表（Transactional Outbox）**：订单超时延迟消息、支付/关单/收货事件与业务表同事务落库，注册 `afterCommit` 投递；结合 RabbitMQ Publisher Confirm / Mandatory Return 回调与 CAS 抢占 + 指数退避重试，超过重试上限进入人工/告警终态，消费端失败进死信队列，并支持已确认历史记录定时归档清理（`booth.outbox.retention-days`）。
 - **秒杀与限流压测**：Redis Lua 脚本原子扣减库存、校验单人限购及 Redis `TIME` 时间窗；MQ 异步落单，支持 `CompletableFuture` Confirm 快速判退、抢购放弃标记（`abort`）与反向归还令牌；网关秒杀与登录均配可配置限流，并附带 `booth-cloud/perf/seckill.js` k6 压测脚本。
 - **退款闭环与支付对账**：关单后到账标记 `REFUND_REQUIRED` 并支持管理后台原路退款，售后退货收货完成联动渠道原路退款（含部分退款幂等累加校验）。
 - **多级缓存与搜索增量同步**：商品详情使用 Caffeine 本地缓存 + Redis 两级缓存，短 TTL 库存/销量快照单飞防击穿、Redis 异常自动降级查库，空值缓存防穿透、随机 TTL 防雪崩，Redis Pub/Sub 广播清理多实例本地缓存；可选通过 Canal 增量同步变更至 Elasticsearch（按时间戳版本防乱序覆盖）。
@@ -25,8 +25,8 @@
 
 - **写操作确认卡与通道隔离**：`prepare_return` / `prepare_cancel` / `prepare_change_address` 仅校验归属、状态并处理多明细选品，生成一次性 `ticketId` 确认卡；真正修改商城只通过 `POST /app/chat/confirm`（点击确认卡按钮触发，不经过大模型），并对否定句（如「先别取消」）和资格疑问句（如「能退货吗」）做路由防护。
 - **写操作幂等日志（`write_action_log`）与异常兜底**：基于一次性 `ticketId` 与 `(order_sn, action)` 进行中部分唯一索引防止并发重复建单；写准备工具不自动超时重试；确认阶段超时或异常均进入 `NEED_RECONCILE`，再次确认先查证商城真实状态再决定是否重放，同时支持运营后台人工核销（`/app/ops/reconcile`）与 `writeCircuitOpen` 写熔断。
-- **受控工具循环与真流式 SSE**：Spring AI Tool Calling 配工具白名单、单轮步数上限、同参数熔断与有界线程池隔离；支持 `.stream().content()` 真逐 token SSE 推送，并在已输出部分 token 后中断时止损而不混拼规则降级文本，工具回传与知识片段经 `UntrustedText` 围栏隔离。
-- **知识检索与取证留痕**：基于 PostgreSQL + pgvector（支持 `embedder_name` 向量空间隔离、独立 Embedding 渠道配置、Top-K 检索与有效期过滤，无密钥回退 256 维 n-gram 哈希向量）；运营指标采用 Redis Hash + `HINCRBY` 原子日桶计数，对话与工具轨迹双写 `chat_transcript` 与 `confirm_audit`（含定时保留清理）。
+- **受控工具循环与真流式 SSE**：Spring AI Tool Calling 配工具白名单、单轮步数上限、同参数熔断与有界线程池隔离；支持 `.stream().content()` 真逐 token SSE 推送，并在已输出部分 token 后中断时止损而不混拼规则降级文本；支持跨实例 Redis Pub/Sub 取消 SSE 生成，工具回传与知识片段经 `UntrustedText` 围栏隔离。
+- **知识检索与取证留痕**：基于 PostgreSQL + pgvector（支持 `embedder_name` 向量空间隔离、独立 Embedding 渠道配置、向量 + 短语 RRF 融合 Top-K 检索与有效期过滤，无密钥回退 256 维 n-gram 哈希向量）；运营指标采用 Redis Hash + `HINCRBY` 原子日桶计数，对话与工具轨迹双写 `chat_transcript` 与 `confirm_audit`（含定时保留清理）。
 
 ### 3. 前端商城与店主后台（`booth-web`）与 CI
 

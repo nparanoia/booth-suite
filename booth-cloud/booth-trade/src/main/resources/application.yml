@@ -53,6 +53,8 @@ spring:
 booth:
   seckill:
     hot-qps: 20
+  outbox:
+    retention-days: ${BOOTH_OUTBOX_RETENTION_DAYS:7}
   order:
     pay-timeout: ${BOOTH_ORDER_PAY_TIMEOUT:30m}
     auto-receive: ${BOOTH_ORDER_AUTO_RECEIVE:14d}

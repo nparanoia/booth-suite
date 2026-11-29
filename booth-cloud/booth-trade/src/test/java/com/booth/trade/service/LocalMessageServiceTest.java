@@ -140,6 +140,23 @@ class LocalMessageServiceTest {
         assertTrue(true);
     }
 
+    @Test
+    void purgeConfirmedBeforeDeletesExpiredBatchAndSkipsWhenEmpty() {
+        when(mapper.selectList(any())).thenReturn(List.of());
+        assertEquals(0, service.purgeConfirmedBefore(7, 500));
+        verify(mapper, never()).delete(any());
+
+        LocalMessage m1 = pending(10L, "m-10", 0);
+        m1.setStatus(LocalMessageStatus.CONFIRMED);
+        LocalMessage m2 = pending(11L, "m-11", 0);
+        m2.setStatus(LocalMessageStatus.CONFIRMED);
+        when(mapper.selectList(any())).thenReturn(List.of(m1, m2));
+        when(mapper.delete(any())).thenReturn(2);
+
+        assertEquals(2, service.purgeConfirmedBefore(7, 500));
+        verify(mapper).delete(any());
+    }
+
     private static LocalMessage pending(long id, String messageId, int retryCount) {
         LocalMessage m = new LocalMessage();
         m.setId(id);

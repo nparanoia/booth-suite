@@ -44,4 +44,31 @@ class KnowledgeRankTest {
         assertTrue(overseas < 0.72, "海外仓余弦 " + overseas + " 不能达到向量阈值");
         assertTrue(shortQuestion < 0.72, "怎么退余弦 " + shortQuestion + " 不能达到向量阈值");
     }
+
+    @Test
+    void rrfFusesVectorAndPhraseRanksAndRefusesBelowThreshold() {
+        KnowledgeRank.Candidate strongVectorWeakPhrase = new KnowledgeRank.Candidate(
+                "a.md", "纯向量高分", "content", 0.92, 0);
+        KnowledgeRank.Candidate strongPhraseWeakVector = new KnowledgeRank.Candidate(
+                "b.md", "纯短语高分", "content", 0.40, 3);
+        KnowledgeRank.Candidate balancedBoth = new KnowledgeRank.Candidate(
+                "c.md", "双路稳定靠前", "content", 0.88, 2);
+        KnowledgeRank.Candidate belowThreshold = new KnowledgeRank.Candidate(
+                "d.md", "双低拒答", "content", 0.50, 0);
+
+        List<KnowledgeRank.Candidate> all = List.of(
+                strongVectorWeakPhrase, strongPhraseWeakVector, balancedBoth, belowThreshold);
+
+        KnowledgeRank.Pick pick = KnowledgeRank.pick(all, 1, 0.72);
+        assertTrue(pick.hit());
+        assertEquals("c.md", pick.candidate().source());
+
+        List<KnowledgeRank.Candidate> top2 = KnowledgeRank.pickTopK(all, 1, 0.72, 2);
+        assertEquals(2, top2.size());
+        assertEquals("c.md", top2.get(0).source());
+        assertTrue(top2.stream().noneMatch(c -> "d.md".equals(c.source())));
+
+        assertTrue(!KnowledgeRank.pick(List.of(belowThreshold), 1, 0.72).hit());
+        assertTrue(KnowledgeRank.pickTopK(List.of(belowThreshold), 1, 0.72, 3).isEmpty());
+    }
 }

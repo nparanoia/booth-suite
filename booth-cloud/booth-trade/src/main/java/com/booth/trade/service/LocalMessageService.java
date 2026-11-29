@@ -196,6 +196,31 @@ public class LocalMessageService {
         }
     }
 
+    public int purgeConfirmedBefore(int retentionDays, int batchLimit) {
+        int days = Math.max(1, retentionDays);
+        int limit = Math.min(Math.max(batchLimit, 1), 1000);
+        LocalDateTime cutoff = LocalDateTime.now().minusDays(days);
+        List<Long> ids = localMessageMapper.selectList(Wrappers.<LocalMessage>lambdaQuery()
+                        .select(LocalMessage::getId)
+                        .eq(LocalMessage::getStatus, LocalMessageStatus.CONFIRMED)
+                        .lt(LocalMessage::getUpdateTime, cutoff)
+                        .orderByAsc(LocalMessage::getId)
+                        .last("LIMIT " + limit))
+                .stream()
+                .map(LocalMessage::getId)
+                .toList();
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        int deleted = localMessageMapper.delete(Wrappers.<LocalMessage>lambdaQuery()
+                .in(LocalMessage::getId, ids)
+                .eq(LocalMessage::getStatus, LocalMessageStatus.CONFIRMED));
+        if (deleted > 0) {
+            log.info("清理已确认本地消息历史记录，数量={}，保留天数={}", deleted, days);
+        }
+        return deleted;
+    }
+
     private static long backoffSeconds(int retryCount) {
         return Math.min(300, 1L << Math.min(retryCount, 8));
     }

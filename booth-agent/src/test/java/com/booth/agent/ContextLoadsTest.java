@@ -15,7 +15,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
         "spring.data.redis.timeout=500ms",
         "spring.data.redis.connect-timeout=500ms",
-        "booth.agent.embedding.provider=ngram"
+        "booth.agent.embedding.provider=ngram",
+        "booth.agent.stream.pubsub-cancel-enabled=false"
 })
 class ContextLoadsTest {
 
