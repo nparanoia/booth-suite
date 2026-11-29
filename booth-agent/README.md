@@ -33,17 +33,36 @@ java -jar target\booth-agent-1.0.0-SNAPSHOT.jar
 | Endpoint | 说明 |
 |----------|------|
 | `POST /app/chat` | 同步对话（降级） |
-| `POST /app/chat/stream` | SSE（Web 主路径） |
-| `POST /app/chat/cancel` | 取消生成 |
+| `POST /app/chat/stream` | SSE 真流式对话（Web 主路径） |
+| `POST /app/chat/cancel` | 取消生成（支持跨实例 Redis Pub/Sub 广播） |
 | `POST /app/chat/confirm` | 确认卡提交写操作（不经过大模型） |
 | `POST /app/chat/confirm/discard` | 取消并销毁确认卡 |
 | `GET /app/ops/summary` | 运营摘要（管理员 Token） |
+| `GET /app/ops/chats` | 对话与工具轨迹取证查询（管理员 Token） |
+| `GET / POST / DELETE /app/ops/knowledge` | 时效知识库增删查（管理员 Token） |
+| `GET /app/ops/reconcile` | 待人工核销写操作列表（管理员 Token） |
+| `POST /app/ops/reconcile/{id}/resolve` | `NEED_RECONCILE` 写操作人工核销（管理员 Token） |
 
-工具白名单：`query_order`、`list_returns`、`prepare_return`、`prepare_cancel`、`prepare_change_address`、`transfer_human`、`search_policy`。
+工具白名单：`query_order`、`list_returns`、`prepare_return`、`prepare_cancel`、`prepare_change_address`、`transfer_human`、`search_policy`；`IntentRouter` 对否定句与资格疑问句做写操作防护，`UntrustedText` 对工具回传、知识片段与摘要做提示词隔离。
 
-未配置模型密钥时规则选工具；配置 OpenAI 兼容密钥后可由模型选工具。政策知识库来自 `classpath:knowledge/*.md`，无密钥时默认使用内置 256 维 n-gram 向量，配置兼容密钥后可切换 OpenAI Embedding。
+未配置模型密钥或上游异常时自动降级规则引擎与内置 256 维 n-gram 向量；配置 OpenAI 兼容密钥后可由模型选工具（支持标准与版本化地址如 `/v4`），并支持通过 `BOOTH_AGENT_EMBEDDING_PROVIDER`、`OPENAI_EMBEDDING_BASE_URL`、`OPENAI_EMBEDDING_API_KEY` 独立配置语义 Embedding 渠道。
+
+政策知识库内置 `classpath:knowledge/*.md` 共 10 篇文档 / 33 个切片，采用 pgvector 向量 + 短语 RRF（`k=60`）混合检索、支持 `embedder_name` 向量空间隔离与 `valid_from` / `valid_to` 有效期过滤。
 
 Swagger 默认关闭：`BOOTH_SWAGGER_ENABLED=true` 可开启。
+
+## 测试与评测
+
+```bash
+# 全量单测与集成测试（需 PG + pgvector 5433）
+mvn test
+
+# 离线确定性回归（40 条分层评测集 → target/golden-metrics.json）
+mvn -Dtest=GoldenMetricsReportTest test
+
+# 真实模型与语义 Embedding 联调评测（需在 .env 配置密钥 → target/live-metrics.json）
+mvn -Dtest=LiveFiveMetricsReportTest test
+```
 
 ## Security
 

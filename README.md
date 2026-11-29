@@ -1,5 +1,7 @@
 # Booth Suite
 
+[![CI](https://github.com/nparanoia/booth-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/nparanoia/booth-suite/actions/workflows/ci.yml)
+
 自营电商全链路系统，基于 Spring Cloud 与 Vue 3 构建，集成智能客服 Agent，覆盖商品浏览、秒杀下单、交易一致性保障、店主后台与智能售后能力。
 
 本地 Docker Compose 即可联调；默认配置仅用于本机演示。
@@ -10,23 +12,44 @@
   <img src="assets/admin.png" width="32%" alt="Admin" />
 </p>
 
+## 系统架构
+
+```mermaid
+flowchart LR
+  Web["booth-web (会员端 / 店主后台)"] -->|"/gw/*"| Gw["booth-gateway (Sa-Token + Sentinel 限流)"]
+  Web -->|"/agent/* (SSE)"| Agent["booth-agent (Spring AI + 受控工具循环)"]
+
+  Gw --> User["booth-user"]
+  Gw --> Product["booth-product"]
+  Gw --> Trade["booth-trade"]
+  Gw -.->|"可选 profile: search"| Search["booth-search"]
+
+  Agent -->|"透传会员 Bearer Token"| Gw
+  Agent --> Pg["PostgreSQL + pgvector"]
+  Agent --> AgentRedis["Redis (会话 / 确认票 / 跨实例 SSE 取消)"]
+  Agent -.->|"可选; 异常自动降级规则引擎"| Llm["OpenAI 兼容 LLM / Embedding"]
+
+  User & Product & Trade --> CloudInfra["MySQL 8 / Redis 7 / RabbitMQ / Nacos 3"]
+  Product -.->|"binlog 增量同步"| CanalEs["Canal + Elasticsearch"]
+```
+
 ## 核心工程设计
 
 ### 1. 交易底座（`booth-cloud`）
 
 - **下单一致性与逆序补偿**：一次性防重 Token（Redis `getAndDelete` 原子消费）+ 实时算价 + 锁优惠券 + 扣积分 + 条件更新防超卖锁库存（`stock - lock_stock >= n`）；任意远程步骤或本地落库失败按相反顺序补偿，并配孤儿锁（5 分钟未落库）、优惠券、积分定时对账任务。
 - **本地消息表（Transactional Outbox）**：订单超时延迟消息、支付/关单/收货事件与业务表同事务落库，注册 `afterCommit` 投递；结合 RabbitMQ Publisher Confirm / Mandatory Return 回调与 CAS 抢占 + 指数退避重试，超过重试上限进入人工/告警终态，消费端失败进死信队列，并支持已确认历史记录定时归档清理（`booth.outbox.retention-days`）。
-- **秒杀与限流压测**：Redis Lua 脚本原子扣减库存、校验单人限购及 Redis `TIME` 时间窗；MQ 异步落单，支持 `CompletableFuture` Confirm 快速判退、抢购放弃标记（`abort`）与反向归还令牌；网关秒杀与登录均配可配置限流，并附带 `booth-cloud/perf/seckill.js` k6 压测脚本。
+- **秒杀限流与对账闭环**：Redis Lua 脚本原子扣减库存、校验单人限购及 Redis `TIME` 时间窗；MQ 异步落单，支持 `CompletableFuture` Confirm 快速判退、抢购放弃标记（`abort`）与反向归还令牌；网关秒杀与登录均配可配置限流，并附带支持单/多用户 Token 池的 `k6` 压测脚本（`booth-cloud/perf/seckill.js`）及 `POST /trade/admin/seckill/skus/{id}/reconcile` 四方对账接口（核对 `redisSold` / `dbSold` / `dbReserved` / `openOrderQuantity`）。
 - **退款闭环与支付对账**：关单后到账标记 `REFUND_REQUIRED` 并支持管理后台原路退款，售后退货收货完成联动渠道原路退款（含部分退款幂等累加校验）。
-- **多级缓存与搜索增量同步**：商品详情使用 Caffeine 本地缓存 + Redis 两级缓存，短 TTL 库存/销量快照单飞防击穿、Redis 异常自动降级查库，空值缓存防穿透、随机 TTL 防雪崩，Redis Pub/Sub 广播清理多实例本地缓存；可选通过 Canal 增量同步变更至 Elasticsearch（按时间戳版本防乱序覆盖）。
+- **多级缓存与搜索增量同步**：商品详情使用 Caffeine 本地缓存 + Redis 两级缓存，短 TTL 库存/销量快照单飞防击穿、Redis 异常自动降级查库，空值缓存防穿透、随机 TTL 防雪崩，Redis Pub/Sub 广播清理多实例本地缓存；Flyway `V2` + `V3` 内置 4 品牌、7 分类、8 款上架商品与 17 个多规格 SKU；可选通过 Canal 增量同步变更至 Elasticsearch（按时间戳版本防乱序覆盖）。
 - **基础安全与权限**：网关统一入口，会员/管理员使用 Sa-Token 隔离鉴权并支持后台 RBAC；内部 `/inner/**` 接口做请求签名校验。
 
 ### 2. 智能客服 Agent（`booth-agent`）
 
 - **写操作确认卡与通道隔离**：`prepare_return` / `prepare_cancel` / `prepare_change_address` 仅校验归属、状态并处理多明细选品，生成一次性 `ticketId` 确认卡；真正修改商城只通过 `POST /app/chat/confirm`（点击确认卡按钮触发，不经过大模型），并对否定句（如「先别取消」）和资格疑问句（如「能退货吗」）做路由防护。
 - **写操作幂等日志（`write_action_log`）与异常兜底**：基于一次性 `ticketId` 与 `(order_sn, action)` 进行中部分唯一索引防止并发重复建单；写准备工具不自动超时重试；确认阶段超时或异常均进入 `NEED_RECONCILE`，再次确认先查证商城真实状态再决定是否重放，同时支持运营后台人工核销（`/app/ops/reconcile`）与 `writeCircuitOpen` 写熔断。
-- **受控工具循环与真流式 SSE**：Spring AI Tool Calling 配工具白名单、单轮步数上限、同参数熔断与有界线程池隔离；支持 `.stream().content()` 真逐 token SSE 推送，并在已输出部分 token 后中断时止损而不混拼规则降级文本；支持跨实例 Redis Pub/Sub 取消 SSE 生成，工具回传与知识片段经 `UntrustedText` 围栏隔离。
-- **知识检索与取证留痕**：基于 PostgreSQL + pgvector（支持 `embedder_name` 向量空间隔离、独立 Embedding 渠道配置、向量 + 短语 RRF 融合 Top-K 检索与有效期过滤，无密钥回退 256 维 n-gram 哈希向量）；运营指标采用 Redis Hash + `HINCRBY` 原子日桶计数，对话与工具轨迹双写 `chat_transcript` 与 `confirm_audit`（含定时保留清理）。
+- **受控工具循环与真流式 SSE**：Spring AI Tool Calling 配工具白名单、单轮步数上限、同参数熔断与有界线程池隔离；支持标准及版本化（如 `/v4`）OpenAI 兼容接口；支持 `.stream().content()` 真逐 token SSE 推送，并在已输出部分 token 后中断时止损而不混拼规则降级文本；支持跨实例 Redis Pub/Sub 取消 SSE 生成，工具回传与知识片段经 `UntrustedText` 围栏隔离。
+- **知识检索、评测回归与取证留痕**：内置 10 篇政策文档 / 33 切片语料，基于 PostgreSQL + pgvector（支持 `embedder_name` 向量空间隔离、独立 Embedding 渠道配置、向量 + 短语 RRF 融合 Top-K 检索与有效期过滤，无密钥回退 256 维 n-gram 哈希向量）；运营指标采用 Redis Hash + `HINCRBY` 原子日桶计数，对话与工具轨迹双写 `chat_transcript` 与 `confirm_audit`（含定时保留清理），并配 40 条分层评测集支持离线回归与真实模型联调验证。
 
 ### 3. 前端商城与店主后台（`booth-web`）与 CI
 
@@ -113,6 +136,16 @@ booth-web/                   # 会员端 + 店主后台（Vue 3）
 | 智能客服 | Spring AI（OpenAI 兼容）、PostgreSQL + pgvector、SSE |
 | 可选组件 | Elasticsearch、Prometheus、Grafana、Zipkin |
 | 构建与交付 | Maven、npm、Docker Compose |
+
+## 模块与安全文档
+
+| 文档 | 说明 |
+|------|------|
+| [`booth-cloud/README.md`](booth-cloud/README.md) | 交易底座模块、启动与测试/压测入口 |
+| [`booth-agent/README.md`](booth-agent/README.md) | 智能客服接口、模型/Embedding 配置与评测复现 |
+| [`booth-web/README.md`](booth-web/README.md) | 会员端与店主后台功能及运行说明 |
+| [`SECURITY.md`](SECURITY.md) | 安全基线与生产收口清单 |
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | 三端持续集成配置 |
 
 ## License
 
