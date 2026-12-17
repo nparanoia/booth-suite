@@ -17,6 +17,7 @@ public final class ToolMessages {
             case TIMEOUT -> attempts <= 1
                     ? "商城响应超时，已停止，未自动重试。"
                     : "商城响应超时，已重试 " + (attempts - 1) + " 次后停止。";
+            case UNAVAILABLE -> "商城服务暂不可用（" + exception.getMessage() + "），已停止，请稍后再试。";
             case REJECTED -> "商城拒绝了这次操作：" + exception.getMessage() + "。已停止，不会重试。";
             default -> exception.getMessage();
         };

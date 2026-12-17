@@ -2,6 +2,8 @@ package com.booth.trade.mq;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rabbitmq.client.Channel;
+import com.booth.common.core.exception.BizException;
+import com.booth.trade.error.TradeErrorCode;
 import com.booth.trade.service.OrderEventHandler;
 import com.booth.trade.support.OrderMq;
 import com.booth.trade.support.TradeMetrics;
@@ -34,7 +36,7 @@ class OrderMessageListenerTest {
                 new ObjectMapper(),
                 handler,
                 new TradeMetrics(registry),
-                RetryTemplate.builder().maxAttempts(3).noBackoff().build());
+                RetryTemplate.builder().maxAttempts(3).noBackoff().notRetryOn(BizException.class).build());
     }
 
     @Test
@@ -60,6 +62,19 @@ class OrderMessageListenerTest {
 
         verify(handler, times(3)).onPaid("ORD-2");
         verify(channel).basicNack(8L, false, false);
+        assertEquals(1.0, registry.counter("booth.mq.dlq", "queue", OrderMq.PAID_QUEUE).count());
+    }
+
+    @Test
+    void bizExceptionIsNotRetriedAndGoesStraightToDlq() throws Exception {
+        doThrow(new BizException(TradeErrorCode.ORDER_NOT_FOUND)).when(handler).onPaid("ORD-BIZ");
+        Channel channel = mock(Channel.class);
+        Message msg = new Message("{\"orderSn\":\"ORD-BIZ\"}".getBytes(StandardCharsets.UTF_8));
+
+        listener.paid(msg, channel, 9L);
+
+        verify(handler, times(1)).onPaid("ORD-BIZ");
+        verify(channel).basicNack(9L, false, false);
         assertEquals(1.0, registry.counter("booth.mq.dlq", "queue", OrderMq.PAID_QUEUE).count());
     }
 }

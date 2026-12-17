@@ -2,13 +2,18 @@
 import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import * as adminApi from '@/api/admin'
+import PaginationBar from '@/components/PaginationBar.vue'
 import type { OrderDetail, OrderSummary, PaymentRefundItem } from '@/types/api'
 import { money, orderStatusLabel, paymentStatusLabel, specsText } from '@/utils/format'
 import { useUiStore } from '@/stores/ui'
 
+const PAGE_SIZE = 20
+
 const route = useRoute()
 const ui = useUiStore()
 const list = ref<OrderSummary[]>([])
+const total = ref(0)
+const pageNum = ref(1)
 const refundList = ref<PaymentRefundItem[]>([])
 const status = ref('')
 const orderSn = ref('')
@@ -17,25 +22,32 @@ const detail = ref<OrderDetail | null>(null)
 const shipForm = ref({ deliveryCompany: 'Booth 快递', deliverySn: '' })
 const busy = ref(false)
 
-async function load() {
+async function load(resetPage = false) {
+  if (resetPage) pageNum.value = 1
   loading.value = true
   try {
     const [page, refunds] = await Promise.all([
       adminApi.adminOrders({
-        pageNum: 1,
-        pageSize: 50,
+        pageNum: pageNum.value,
+        pageSize: PAGE_SIZE,
         status: status.value || undefined,
         orderSn: orderSn.value.trim() || undefined,
       }),
       adminApi.adminRefundRequired(),
     ])
     list.value = page.list || []
+    total.value = page.total || 0
     refundList.value = refunds || []
   } catch (e) {
     ui.toast(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
+}
+
+function goPage(next: number) {
+  pageNum.value = next
+  void load(false)
 }
 
 async function openDetail(sn: string) {
@@ -118,7 +130,7 @@ watch(() => route.query.sn, async (sn) => {
   <div>
     <h1 style="margin:0 0 16px;font-size:1.35rem">订单管理</h1>
     <div class="admin-toolbar">
-      <input v-model="orderSn" placeholder="订单号" @keyup.enter="load" />
+      <input v-model="orderSn" placeholder="订单号" @keyup.enter="load(true)" />
       <select v-model="status">
         <option value="">全部状态</option>
         <option value="WAIT_PAY">待付款</option>
@@ -127,7 +139,8 @@ watch(() => route.query.sn, async (sn) => {
         <option value="COMPLETED">已完成</option>
         <option value="CLOSED">已关闭</option>
       </select>
-      <button class="btn" type="button" @click="load">查询</button>
+      <button class="btn" type="button" @click="load(true)">查询</button>
+      <span class="muted">共 {{ total }} 单</span>
     </div>
 
     <section v-if="refundList.length" class="admin-card" style="margin-bottom:14px">
@@ -213,6 +226,7 @@ watch(() => route.query.sn, async (sn) => {
         </button>
       </aside>
     </div>
+    <PaginationBar :page-num="pageNum" :page-size="PAGE_SIZE" :total="total" @change="goPage" />
   </div>
 </template>
 

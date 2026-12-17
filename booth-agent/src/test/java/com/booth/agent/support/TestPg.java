@@ -1,6 +1,5 @@
 package com.booth.agent.support;
 
-import com.booth.agent.knowledge.LocalPg;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 

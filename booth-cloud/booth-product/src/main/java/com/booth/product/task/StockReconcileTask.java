@@ -34,13 +34,15 @@ public class StockReconcileTask {
     private static final int PAID_MIN = 1;
     private static final int PAID_MAX = 3;
     private static final int CLOSED = 4;
+    private static final int BATCH_SIZE = 100;
+    private static final int MAX_BATCHES = 20;
 
     private final StockLockRecordMapper lockRecordMapper;
     private final StockInnerService stockInnerService;
     private final OrderInnerClient orderInnerClient;
 
-    @Value("${booth.order.pay-timeout:24h}")
-    private Duration payTimeout = Duration.ofHours(24);
+    @Value("${booth.order.pay-timeout:30m}")
+    private Duration payTimeout = Duration.ofMinutes(30);
 
     @Value("${booth.order.orphan-lock-timeout:5m}")
     private Duration orphanLockTimeout = Duration.ofMinutes(5);
@@ -58,16 +60,34 @@ public class StockReconcileTask {
     }
 
     private void reconcileBefore(LocalDateTime deadline, boolean onlyOrphaned) {
-        List<StockLockRecord> stuck = lockRecordMapper.selectList(Wrappers.<StockLockRecord>lambdaQuery()
-                .eq(StockLockRecord::getStatus, StockLockStatus.LOCKED)
-                .lt(StockLockRecord::getCreateTime, deadline)
-                .last("LIMIT 200"));
-        Map<String, List<StockLockRecord>> byOrder = stuck.stream().collect(Collectors.groupingBy(StockLockRecord::getOrderSn));
-        for (Map.Entry<String, List<StockLockRecord>> entry : byOrder.entrySet()) {
-            try {
-                reconcileOrder(entry.getKey(), entry.getValue(), onlyOrphaned);
-            } catch (RuntimeException e) {
-                log.warn("库存对账失败，orderSn={}", entry.getKey(), e);
+        String afterOrderSn = "";
+        for (int batch = 0; batch < MAX_BATCHES; batch++) {
+            List<String> orderSns = lockRecordMapper.selectStuckOrderSns(
+                    StockLockStatus.LOCKED.getCode(), deadline, afterOrderSn, BATCH_SIZE);
+            if (orderSns == null || orderSns.isEmpty()) {
+                break;
+            }
+            Map<String, List<StockLockRecord>> byOrder = lockRecordMapper.selectList(
+                            Wrappers.<StockLockRecord>lambdaQuery()
+                                    .in(StockLockRecord::getOrderSn, orderSns)
+                                    .eq(StockLockRecord::getStatus, StockLockStatus.LOCKED)
+                                    .orderByAsc(StockLockRecord::getSkuId))
+                    .stream()
+                    .collect(Collectors.groupingBy(StockLockRecord::getOrderSn));
+            for (String orderSn : orderSns) {
+                afterOrderSn = orderSn;
+                List<StockLockRecord> records = byOrder.get(orderSn);
+                if (records == null || records.isEmpty()) {
+                    continue;
+                }
+                try {
+                    reconcileOrder(orderSn, records, onlyOrphaned);
+                } catch (RuntimeException e) {
+                    log.warn("库存对账失败，orderSn={}", orderSn, e);
+                }
+            }
+            if (orderSns.size() < BATCH_SIZE) {
+                break;
             }
         }
     }

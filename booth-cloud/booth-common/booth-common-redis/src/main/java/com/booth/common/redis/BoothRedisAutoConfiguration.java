@@ -1,5 +1,6 @@
 package com.booth.common.redis;
 
+import com.booth.common.core.security.NonceStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -15,5 +16,11 @@ public class BoothRedisAutoConfiguration {
     @ConditionalOnMissingBean
     public RedisJsonCache redisJsonCache(StringRedisTemplate stringRedisTemplate, ObjectMapper objectMapper) {
         return new RedisJsonCache(stringRedisTemplate, objectMapper);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public NonceStore nonceStore(StringRedisTemplate stringRedisTemplate) {
+        return new RedisNonceStore(stringRedisTemplate);
     }
 }

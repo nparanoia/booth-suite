@@ -19,8 +19,9 @@ local qty = tonumber(ARGV[2])
 if not qty or qty < 1 then
     return -4
 end
+-- 与数据库 uk_sku_active_member 语义对齐：同一秒杀商品同时仅允许一笔有效单，单笔最多买 limit 件
 local bought = tonumber(redis.call('HGET', KEYS[3], ARGV[1])) or 0
-if bought + qty > limit then
+if bought > 0 or qty > limit then
     return -3
 end
 if stock < qty then

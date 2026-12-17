@@ -97,17 +97,23 @@ public class StockInnerService {
     public void deduct(String orderSn) {
         List<StockLockRecord> records = listByOrder(orderSn);
         if (records.isEmpty()) {
-            log.warn("扣减库存时没有锁定记录，orderSn={}", orderSn);
-            return;
+            throw new BizException(ProductErrorCode.STOCK_LOCK_CONFLICT, "扣减库存时未找到锁定记录，orderSn=" + orderSn);
         }
         Set<Long> productIds = new HashSet<>();
         for (StockLockRecord record : records) {
-            if (record.getStatus() != StockLockStatus.LOCKED) {
+            if (record.getStatus() == StockLockStatus.DEDUCTED) {
                 continue;
+            }
+            if (record.getStatus() == StockLockStatus.RELEASED) {
+                throw new BizException(ProductErrorCode.STOCK_LOCK_CONFLICT, "库存锁定已释放，无法扣减，orderSn=" + orderSn);
             }
             int changed = cas(record.getId(), StockLockStatus.LOCKED, StockLockStatus.DEDUCTED);
             if (changed == 0) {
-                continue;
+                StockLockRecord latest = lockRecordMapper.selectById(record.getId());
+                if (latest != null && latest.getStatus() == StockLockStatus.DEDUCTED) {
+                    continue;
+                }
+                throw new BizException(ProductErrorCode.STOCK_LOCK_CONFLICT, "库存锁定状态异常，无法扣减，orderSn=" + orderSn);
             }
             int quantity = record.getQuantity();
             int updated = skuMapper.update(null, Wrappers.<Sku>lambdaUpdate()

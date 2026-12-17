@@ -44,7 +44,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -73,19 +72,18 @@ public class OrderCommandService {
     public OrderConfirmVO confirm(Long memberId, OrderPrepareRequest request) {
         MemberBriefDTO member = memberInnerClient.getBrief(memberId).dataOrThrow();
         List<Quote> quotes = loadQuotes(memberId, request.source(), request.items());
-        Set<Long> categories = quotes.stream().map(quote -> quote.sku().categoryId()).collect(Collectors.toSet());
-        Set<Long> products = quotes.stream().map(quote -> quote.sku().productId()).collect(Collectors.toSet());
-        BigDecimal goods = quotes.stream().map(Quote::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal couponAmount = BigDecimal.ZERO;
+        List<CouponService.CouponOrderItem> couponItems = toCouponItems(quotes);
+        CouponService.CouponSelection couponSelection = new CouponService.CouponSelection(BigDecimal.ZERO, null);
         if (request.memberCouponId() != null) {
-            couponAmount = previewCoupon(memberId, request.memberCouponId(), goods, categories, products);
+            couponSelection = previewCoupon(memberId, request.memberCouponId(), couponItems);
         }
         int requested = request.useIntegration() == null ? 0 : request.useIntegration();
-        OrderPricing.Priced priced = OrderPricing.price(toLines(quotes), couponAmount, requested, member.integration());
+        OrderPricing.Priced priced = OrderPricing.price(toLines(quotes), couponSelection.amount(),
+                couponSelection.eligibleSkuIds(), requested, member.integration());
         String token = UUID.randomUUID().toString().replace("-", "");
         redis.opsForValue().set(tokenKey(memberId, token), "1", TOKEN_TTL);
-        List<CouponCandidateVO> coupons = couponService.usable(memberId, goods, categories, products).stream()
-                .map(item -> toCandidate(item, goods, categories, products)).toList();
+        List<CouponCandidateVO> coupons = couponService.usable(memberId, couponItems).stream()
+                .map(item -> toCandidate(item, couponItems)).toList();
         return new OrderConfirmVO(token, toItemViews(quotes, priced), coupons, member.integration(),
                 priced.maxUseIntegration(), priced.goodsAmount(), BigDecimal.ZERO, priced.couponAmount(),
                 priced.integrationAmount(), priced.payAmount(), priced.useIntegration());
@@ -98,8 +96,7 @@ public class OrderCommandService {
         MemberBriefDTO member = memberInnerClient.getBrief(memberId).dataOrThrow();
         MemberAddressDTO address = memberInnerClient.getAddress(memberId, request.addressId()).dataOrThrow();
         List<Quote> quotes = loadQuotes(memberId, request.source(), request.items());
-        Set<Long> categories = quotes.stream().map(quote -> quote.sku().categoryId()).collect(Collectors.toSet());
-        Set<Long> products = quotes.stream().map(quote -> quote.sku().productId()).collect(Collectors.toSet());
+        List<CouponService.CouponOrderItem> couponItems = toCouponItems(quotes);
         long orderId = IdWorker.getId();
         String orderSn = LocalDate.now().format(DAY) + orderId;
         List<StockItemDTO> stockItems = quotes.stream()
@@ -110,14 +107,14 @@ public class OrderCommandService {
         boolean stockAttempted = false;
         int usedPoints = 0;
         try {
-            BigDecimal couponAmount = BigDecimal.ZERO;
+            CouponService.CouponSelection couponSelection = new CouponService.CouponSelection(BigDecimal.ZERO, null);
             if (request.memberCouponId() != null) {
-                couponAmount = couponService.lockForOrder(memberId, request.memberCouponId(), orderSn,
-                        quotes.stream().map(Quote::amount).reduce(BigDecimal.ZERO, BigDecimal::add), categories, products);
+                couponSelection = couponService.lockForOrder(memberId, request.memberCouponId(), orderSn, couponItems);
                 couponLocked = true;
             }
             int requested = request.useIntegration() == null ? 0 : request.useIntegration();
-            OrderPricing.Priced priced = OrderPricing.price(toLines(quotes), couponAmount, requested, member.integration());
+            OrderPricing.Priced priced = OrderPricing.price(toLines(quotes), couponSelection.amount(),
+                    couponSelection.eligibleSkuIds(), requested, member.integration());
             usedPoints = priced.useIntegration();
             if (usedPoints > 0) {
                 // 先标记再调用。调用超时不代表对方没记上，补偿时按流水唯一键退回。
@@ -188,19 +185,27 @@ public class OrderCommandService {
         return quotes;
     }
 
-    private BigDecimal previewCoupon(Long memberId, Long memberCouponId, BigDecimal goods, Set<Long> categories, Set<Long> products) {
+    private CouponService.CouponSelection previewCoupon(Long memberId, Long memberCouponId,
+                                                        List<CouponService.CouponOrderItem> items) {
         MemberCoupon mine = couponService.listMine(memberId, null).stream()
                 .filter(item -> item.getId().equals(memberCouponId)).findFirst().orElse(null);
         BizException.throwIf(mine == null || mine.getStatus() != MemberCouponStatus.UNUSED, TradeErrorCode.COUPON_NOT_FOUND);
         Coupon coupon = couponService.requireCoupon(mine.getCouponId());
-        BizException.throwIf(!couponService.applicable(coupon, goods, categories, products, true), TradeErrorCode.COUPON_NOT_APPLICABLE);
-        return coupon.getAmount();
+        BizException.throwIf(!couponService.applicable(coupon, items, true), TradeErrorCode.COUPON_NOT_APPLICABLE);
+        return new CouponService.CouponSelection(coupon.getAmount(), couponService.eligibleSkuIds(coupon, items));
     }
 
-    private CouponCandidateVO toCandidate(MemberCoupon item, BigDecimal goods, Set<Long> categories, Set<Long> products) {
+    private CouponCandidateVO toCandidate(MemberCoupon item, List<CouponService.CouponOrderItem> items) {
         Coupon coupon = couponService.requireCoupon(item.getCouponId());
         return new CouponCandidateVO(item.getId(), coupon.getId(), coupon.getName(), coupon.getAmount(), coupon.getMinPoint(),
-                couponService.applicable(coupon, goods, categories, products, true));
+                couponService.applicable(coupon, items, true));
+    }
+
+    private static List<CouponService.CouponOrderItem> toCouponItems(List<Quote> quotes) {
+        return quotes.stream()
+                .map(quote -> new CouponService.CouponOrderItem(
+                        quote.sku().skuId(), quote.sku().productId(), quote.sku().categoryId(), quote.amount()))
+                .toList();
     }
 
     private static List<OrderPricing.Line> toLines(List<Quote> quotes) {

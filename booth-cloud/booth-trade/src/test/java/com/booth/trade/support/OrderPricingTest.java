@@ -4,11 +4,34 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OrderPricingTest {
+
+    @Test
+    void targetedCouponApportionsOnlyToEligibleSkusAndMovesPointOverflow() {
+        OrderPricing.Priced priced = OrderPricing.price(List.of(
+                new OrderPricing.Line(1L, new BigDecimal("10.00"), 1),
+                new OrderPricing.Line(2L, new BigDecimal("20.00"), 1)
+        ), new BigDecimal("10.00"), Set.of(1L), 500, 500);
+
+        assertEquals(new BigDecimal("15.00"), priced.payAmount());
+        OrderPricing.Share eligibleShare = priced.shares().get(0);
+        OrderPricing.Share otherShare = priced.shares().get(1);
+        assertEquals(0, new BigDecimal("10.00").compareTo(eligibleShare.couponAmount()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(otherShare.couponAmount()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(eligibleShare.realAmount()));
+        assertEquals(0, new BigDecimal("15.00").compareTo(otherShare.realAmount()));
+
+        assertThrows(com.booth.common.core.exception.BizException.class, () -> OrderPricing.price(List.of(
+                new OrderPricing.Line(1L, new BigDecimal("5.00"), 1),
+                new OrderPricing.Line(2L, new BigDecimal("95.00"), 1)
+        ), new BigDecimal("10.00"), Set.of(1L), 0, 0));
+    }
 
     @Test
     void lastLineTakesRemainder() {

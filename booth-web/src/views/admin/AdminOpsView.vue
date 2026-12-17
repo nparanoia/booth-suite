@@ -114,10 +114,10 @@ async function load() {
       { label: '对话', value: body.chats || 0 },
       { label: '政策命中', value: body.policyHits || 0 },
       { label: '政策拒答', value: body.policyMisses || 0 },
-      { label: '写操作·退货', value: body.writeReturns || 0 },
-      { label: '写操作·取消', value: body.writeCancels || 0 },
-      { label: '写操作·改地址', value: body.writeAddressChanges || 0 },
-      { label: '写操作·失败', value: body.writeFails || 0 },
+      { label: '退货', value: body.writeReturns || 0 },
+      { label: '取消', value: body.writeCancels || 0 },
+      { label: '改地址', value: body.writeAddressChanges || 0 },
+      { label: '写失败', value: body.writeFails || 0 },
       { label: '工具错误', value: body.toolErrors || 0 },
     ]
     const max = Math.max(1, ...items.map((i) => i.value))

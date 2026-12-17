@@ -36,6 +36,9 @@ public class CanalSyncService {
             if (!change.categoryIds().isEmpty()) {
                 productIds.addAll(productSearchClient.ids(new ProductIdQuery(List.of(), change.categoryIds())).dataOrThrow());
             }
+            if (!change.attrIds().isEmpty()) {
+                productIds.addAll(productSearchClient.ids(new ProductIdQuery(List.of(), List.of(), change.attrIds())).dataOrThrow());
+            }
             refresh(productIds);
         }
     }

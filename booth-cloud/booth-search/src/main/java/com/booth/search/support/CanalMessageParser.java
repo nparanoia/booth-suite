@@ -44,18 +44,21 @@ public final class CanalMessageParser {
         List<Long> productIds = new ArrayList<>();
         List<Long> brandIds = new ArrayList<>();
         List<Long> categoryIds = new ArrayList<>();
+        List<Long> attrIds = new ArrayList<>();
         for (JsonNode row : rows) {
             switch (table) {
                 case "product" -> productIds.add(longValue(row, "id"));
                 case "sku", "product_attr_value" -> productIds.add(longValue(row, "product_id"));
                 case "brand" -> brandIds.add(longValue(row, "id"));
                 case "category" -> categoryIds.add(longValue(row, "id"));
+                case "attr" -> attrIds.add(longValue(row, "id"));
                 default -> {
                     return;
                 }
             }
         }
-        changes.add(new CanalChange(table, List.copyOf(productIds), List.copyOf(brandIds), List.copyOf(categoryIds)));
+        changes.add(new CanalChange(table, List.copyOf(productIds), List.copyOf(brandIds),
+                List.copyOf(categoryIds), List.copyOf(attrIds)));
     }
 
     private static long longValue(JsonNode row, String field) {
@@ -66,6 +69,7 @@ public final class CanalMessageParser {
         return Long.parseLong(value.asText());
     }
 
-    public record CanalChange(String table, List<Long> productIds, List<Long> brandIds, List<Long> categoryIds) {
+    public record CanalChange(String table, List<Long> productIds, List<Long> brandIds,
+                              List<Long> categoryIds, List<Long> attrIds) {
     }
 }

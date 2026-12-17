@@ -4,18 +4,30 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 @ConfigurationProperties(prefix = "booth")
 public record BoothAgentProperties(
         String gatewayBaseUrl,
         Agent agent
 ) {
+    public static boolean isUsableApiKey(String apiKey) {
+        return apiKey != null && !apiKey.isBlank() && !"sk-local-disabled".equals(apiKey.trim());
+    }
+
     public boolean modelEnabled() {
         if (agent == null || agent.llm() == null || !agent.llm().enabled()) {
             return false;
         }
-        String apiKey = agent.llm().apiKey();
-        return apiKey != null && !apiKey.isBlank();
+        if (isUsableApiKey(agent.llm().apiKey())) {
+            return true;
+        }
+        return agent.llm().providers().values().stream().anyMatch(Agent.Llm.ProviderSpec::configured);
     }
 
     public boolean embeddingModelEnabled() {
@@ -23,7 +35,7 @@ public record BoothAgentProperties(
             return false;
         }
         String apiKey = effectiveEmbeddingApiKey();
-        if (apiKey == null || apiKey.isBlank()) {
+        if (!isUsableApiKey(apiKey)) {
             return false;
         }
         Agent.Embedding embedding = agent.embedding();
@@ -69,8 +81,8 @@ public record BoothAgentProperties(
             if (vectorMinScore <= 0 || vectorMinScore >= 1) {
                 throw new IllegalArgumentException("vectorMinScore 必须在 0 和 1 之间");
             }
-            if (maxToolSteps < 1 || maxToolSteps > 8) {
-                throw new IllegalArgumentException("maxToolSteps 必须在 1 到 8 之间");
+            if (maxToolSteps < 1 || maxToolSteps > 12) {
+                throw new IllegalArgumentException("maxToolSteps 必须在 1 到 12 之间");
             }
             if (timeoutRetries < 0 || timeoutRetries > 2) {
                 throw new IllegalArgumentException("timeoutRetries 必须在 0 到 2 之间");
@@ -95,7 +107,81 @@ public record BoothAgentProperties(
             }
         }
 
-        public record Llm(boolean enabled, String baseUrl, String apiKey, String model) {
+        public record Llm(
+                boolean enabled,
+                String baseUrl,
+                String apiKey,
+                String model,
+                String completionsPath,
+                String activeProvider,
+                Boolean fallbackEnabled,
+                Map<String, ProviderSpec> providers
+        ) {
+            @ConstructorBinding
+            public Llm {
+                baseUrl = baseUrl == null ? "" : baseUrl.trim();
+                apiKey = apiKey == null ? "" : apiKey.trim();
+                model = model == null ? "" : model.trim();
+                completionsPath = (completionsPath == null || completionsPath.isBlank())
+                        ? "/v1/chat/completions" : completionsPath.trim();
+                activeProvider = activeProvider == null ? "" : activeProvider.trim().toLowerCase(Locale.ROOT);
+                fallbackEnabled = fallbackEnabled == null ? Boolean.TRUE : fallbackEnabled;
+                Map<String, ProviderSpec> normalized = new LinkedHashMap<>();
+                if (providers != null) {
+                    providers.forEach((rawKey, spec) -> {
+                        if (rawKey != null && !rawKey.isBlank() && spec != null) {
+                            normalized.put(rawKey.trim().toLowerCase(Locale.ROOT), spec);
+                        }
+                    });
+                }
+                providers = Collections.unmodifiableMap(normalized);
+            }
+
+            public Llm(boolean enabled, String baseUrl, String apiKey, String model) {
+                this(enabled, baseUrl, apiKey, model, "/v1/chat/completions", "", Boolean.TRUE, Map.of());
+            }
+
+            public boolean isFallbackEnabled() {
+                return !Boolean.FALSE.equals(fallbackEnabled);
+            }
+
+            public record ProviderSpec(
+                    String label,
+                    String baseUrl,
+                    String apiKey,
+                    String completionsPath,
+                    String model,
+                    List<String> models
+            ) {
+                @ConstructorBinding
+                public ProviderSpec {
+                    label = label == null ? "" : label.trim();
+                    baseUrl = baseUrl == null ? "" : baseUrl.trim();
+                    apiKey = apiKey == null ? "" : apiKey.trim();
+                    completionsPath = (completionsPath == null || completionsPath.isBlank())
+                            ? "/v1/chat/completions" : completionsPath.trim();
+                    model = model == null ? "" : model.trim();
+                    List<String> normalizedModels = new ArrayList<>();
+                    if (!model.isBlank()) {
+                        normalizedModels.add(model);
+                    }
+                    if (models != null) {
+                        for (String candidate : models) {
+                            if (candidate != null && !candidate.isBlank()) {
+                                String trimmed = candidate.trim();
+                                if (!normalizedModels.contains(trimmed)) {
+                                    normalizedModels.add(trimmed);
+                                }
+                            }
+                        }
+                    }
+                    models = List.copyOf(normalizedModels);
+                }
+
+                public boolean configured() {
+                    return isUsableApiKey(apiKey) && !baseUrl.isBlank() && !model.isBlank();
+                }
+            }
         }
 
         public record Embedding(String provider, String model, int dimensions, String baseUrl, String apiKey) {

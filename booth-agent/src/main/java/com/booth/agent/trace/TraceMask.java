@@ -44,7 +44,11 @@ public final class TraceMask {
                 || normalized.contains("authorization")
                 || normalized.contains("apikey")
                 || normalized.contains("api_key")
-                || normalized.equals("phone")
-                || normalized.equals("mobile");
+                || normalized.contains("phone")
+                || normalized.contains("mobile")
+                || normalized.contains("address")
+                || normalized.contains("password")
+                || normalized.contains("secret")
+                || normalized.equals("receivername");
     }
 }

@@ -3,7 +3,7 @@ spring:
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
-      maximum-pool-size: ${DB_POOL_MAX:20}
+      maximum-pool-size: ${DB_POOL_MAX:40}
       minimum-idle: 5
       connection-timeout: 3000
       max-lifetime: 1800000

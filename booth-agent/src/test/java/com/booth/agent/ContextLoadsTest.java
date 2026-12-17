@@ -34,12 +34,16 @@ class ContextLoadsTest {
     @Test
     void registersExactlyTheAllowlist() {
         assertEquals(List.of(
+                        "calculate",
+                        "get_product_detail",
+                        "list_orders",
                         "list_returns",
                         "prepare_cancel",
                         "prepare_change_address",
                         "prepare_return",
                         "query_order",
                         "search_policy",
+                        "search_products",
                         "transfer_human"),
                 registry.names());
     }

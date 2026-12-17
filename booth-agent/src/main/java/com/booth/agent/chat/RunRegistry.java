@@ -55,7 +55,7 @@ public class RunRegistry {
         if (runId == null || runId.isBlank()) {
             return false;
         }
-        String memberHash = Tokens.fingerprint(memberToken);
+        String memberHash = Tokens.identityHash(memberToken);
         ChatRun local = runs.get(runId);
         if (local != null) {
             if (!local.memberHash().equals(memberHash)) {

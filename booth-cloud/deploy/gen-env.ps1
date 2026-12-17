@@ -24,6 +24,9 @@ function New-Base64Token([int]$bytes = 32) {
 
 $token = New-Base64Token 32
 $identity = -join ((1..32) | ForEach-Object { "abcdefghijklmnopqrstuvwxyz0123456789"[(Get-Random -Max 36)] })
+$secBytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($secBytes)
+$securitySecret = -join ($secBytes | ForEach-Object { $_.ToString("x2") })
 
 $lines = Get-Content $example
 $out = foreach ($line in $lines) {
@@ -34,7 +37,11 @@ $out = foreach ($line in $lines) {
     } elseif ($line -match '^\s*BOOTH_PAY_MOCK_ENABLED\s*=') {
         "BOOTH_PAY_MOCK_ENABLED=true"
     } elseif ($line -match '^\s*BOOTH_PAY_ALLOW_DEV_SECRET\s*=') {
-        "BOOTH_PAY_ALLOW_DEV_SECRET=true"
+        "BOOTH_PAY_ALLOW_DEV_SECRET=false"
+    } elseif ($line -match '^\s*BOOTH_SECURITY_ALLOW_DEV_SECRET\s*=') {
+        "BOOTH_SECURITY_ALLOW_DEV_SECRET=false"
+    } elseif ($line -match '^\s*BOOTH_SECURITY_SECRET\s*=') {
+        "BOOTH_SECURITY_SECRET=$securitySecret"
     } elseif ($line -match '^\s*API_DOCS_ENABLED\s*=') {
         "API_DOCS_ENABLED=true"
     } elseif ($line -match '^\s*MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE\s*=') {
@@ -45,6 +52,6 @@ $out = foreach ($line in $lines) {
 }
 $utf8 = New-Object System.Text.UTF8Encoding $false; [IO.File]::WriteAllLines($target, @($out), $utf8)
 Write-Host "已写入 $target"
-Write-Host "NACOS_AUTH_TOKEN 与 NACOS_AUTH_IDENTITY_VALUE 已随机生成；勿提交到 Git。"
+Write-Host "NACOS_AUTH_TOKEN、NACOS_AUTH_IDENTITY_VALUE 与 BOOTH_SECURITY_SECRET 已随机生成；勿提交到 Git。"
 Write-Host "本机演示已默认打开：Mock 支付 + API 文档（Swagger/Knife4j）。Actuator 仍仅 health,info。"
 

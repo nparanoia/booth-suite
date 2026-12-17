@@ -135,9 +135,9 @@ public class SeckillAdminController {
     }
 
     @Operation(summary = "对账")
-    @RequiresPermission("trade:seckill:view")
     @PostMapping("/skus/{id}/reconcile")
-    public Result<SeckillReconcileVO> reconcile(@PathVariable Long id) {
-        return Result.ok(seckillReconcileService.reconcile(id));
+    public Result<SeckillReconcileVO> reconcile(@PathVariable Long id,
+                                                @RequestParam(defaultValue = "false") boolean repair) {
+        return Result.ok(seckillReconcileService.reconcile(id, repair));
     }
 }

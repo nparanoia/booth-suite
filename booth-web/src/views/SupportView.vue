@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   agentErrorMessage,
   cancelChatRun,
   confirmAgentAction,
   discardAgentAction,
+  fetchAgentModels,
   postChatStream,
   postChatSync,
   type AgentChatBody,
@@ -18,6 +19,7 @@ import { BRAND } from '@/config/brand'
 import { fetchOrders } from '@/api/trade'
 import type { OrderSummary } from '@/types/api'
 import { orderStatusLabel } from '@/utils/format'
+import { renderMarkdown } from '@/utils/sanitize'
 
 interface Msg {
   role: 'user' | 'bot' | 'sys'
@@ -47,7 +49,41 @@ const messages = ref<Msg[]>([
 ])
 const logEl = ref<HTMLElement | null>(null)
 const recentOrders = ref<OrderSummary[]>([])
+const modelChoices = ref<{ key: string; provider: string; model: string; label: string }[]>([])
+const selectedModelKey = ref('')
 let abort: AbortController | null = null
+
+const selectedModel = computed(() =>
+  modelChoices.value.find((m) => m.key === selectedModelKey.value) || null,
+)
+
+async function loadModels() {
+  try {
+    const catalog = await fetchAgentModels()
+    const items: { key: string; provider: string; model: string; label: string }[] = []
+    for (const p of catalog.providers || []) {
+      const models = p.models?.length ? p.models : [p.model]
+      for (const m of models) {
+        if (!m) continue
+        items.push({
+          key: `${p.id}::${m}`,
+          provider: p.id,
+          model: m,
+          label: `${p.label || p.id} · ${m}`,
+        })
+      }
+    }
+    modelChoices.value = items
+    const activeKey = catalog.activeProvider && catalog.activeModel
+      ? `${catalog.activeProvider}::${catalog.activeModel}`
+      : ''
+    selectedModelKey.value = items.some((x) => x.key === activeKey)
+      ? activeKey
+      : (items[0]?.key || '')
+  } catch {
+    modelChoices.value = []
+  }
+}
 
 localStorage.setItem(CID_KEY, conversationId.value)
 
@@ -148,6 +184,10 @@ async function discardCard(m: Msg) {
 /** 主路径 SSE；未建立流前失败则降级同步。 */
 async function runChat(payload: AgentChatPayload, botIndex: number): Promise<void> {
   if (!user.token) return
+  const modelPick = selectedModel.value
+  const reqPayload: AgentChatPayload = modelPick
+    ? { ...payload, provider: modelPick.provider, model: modelPick.model }
+    : payload
   streamHint.value = ''
   runId.value = ''
   abort?.abort()
@@ -157,7 +197,7 @@ async function runChat(payload: AgentChatPayload, botIndex: number): Promise<voi
   let acc = ''
 
   await new Promise<void>((resolve, reject) => {
-    abort = postChatStream(user.token, payload, {
+    abort = postChatStream(user.token, reqPayload, {
       onStarted: (id) => {
         started = true
         runId.value = id
@@ -185,16 +225,16 @@ async function runChat(payload: AgentChatPayload, botIndex: number): Promise<voi
         }
         resolve()
       },
-      onError: (message) => {
+      onError: (message, meta) => {
         if (finished) return
-        if (started) {
+        if (started || meta?.retryable === false) {
           finished = true
           streamHint.value = ''
           messages.value[botIndex] = { role: 'bot', text: message }
           reject(new Error(message))
           return
         }
-        void postChatSync(user.token, payload)
+        void postChatSync(user.token, reqPayload)
           .then((body) => {
             finished = true
             streamHint.value = '已降级为同步回复'
@@ -312,6 +352,7 @@ function quick(text: string) {
 }
 
 onMounted(async () => {
+  void loadModels()
   if (!user.token) {
     messages.value.push({ role: 'sys', text: '登录后可带单查询与办理售后。' })
     return
@@ -330,11 +371,25 @@ onBeforeUnmount(() => {
   <div class="container page">
     <div class="card chat">
       <header>
-        <div>
-          <h1>店内客服</h1>
+        <div class="chat-title">
+          <div class="title-row">
+            <span class="online-dot" aria-hidden="true" />
+            <h1>店内客服</h1>
+          </div>
           <p class="muted">会话 {{ conversationId.slice(0, 8) }}…</p>
         </div>
         <div class="actions">
+          <select
+            v-if="modelChoices.length > 0"
+            v-model="selectedModelKey"
+            class="model-select"
+            :disabled="busy"
+            aria-label="切换模型"
+          >
+            <option v-for="mc in modelChoices" :key="mc.key" :value="mc.key">
+              {{ mc.label }}
+            </option>
+          </select>
           <button
             v-if="busy && runId"
             class="btn ghost"
@@ -366,7 +421,8 @@ onBeforeUnmount(() => {
       </div>
       <div ref="logEl" class="log">
         <div v-for="(m, i) in messages" :key="i" class="bubble" :class="m.role">
-          <div>{{ m.text }}</div>
+          <div v-if="m.role === 'bot'" class="md-body" v-html="renderMarkdown(m.text)" />
+          <div v-else>{{ m.text }}</div>
           <div v-if="m.role === 'bot' && m.confirm" class="confirm-card">
             <div class="confirm-head">
               <strong>{{ actionTitle(m.confirm.action) }}</strong>
@@ -448,15 +504,36 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 header {
-  padding: 16px 18px;
+  padding: 14px 18px;
   border-bottom: 1px solid var(--line);
+  background: #fff;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
 }
-.actions { display: flex; gap: 8px; }
-h1 { margin: 0; font-size: 1.2rem; }
+.chat-title p { margin: 2px 0 0; font-size: .82rem; }
+.title-row { display: flex; align-items: center; gap: 8px; }
+.online-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, .18);
+}
+.actions { display: flex; gap: 8px; align-items: center; }
+.model-select {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: .82rem;
+  color: var(--ink);
+  background: #f8f7f5;
+  max-width: 220px;
+}
+.model-select:focus { border-color: var(--brand); outline: none; }
+h1 { margin: 0; font-size: 1.15rem; }
 .orders {
   display: flex;
   flex-wrap: wrap;
@@ -506,15 +583,45 @@ h1 { margin: 0; font-size: 1.2rem; }
 }
 .bubble {
   max-width: 85%;
-  padding: 10px 12px;
-  border-radius: 12px;
-  white-space: pre-wrap;
-  line-height: 1.5;
-  font-size: 0.95rem;
+  padding: 10px 14px;
+  border-radius: 14px;
+  line-height: 1.55;
+  font-size: 0.94rem;
 }
-.bubble.user { align-self: flex-end; background: #111; color: #fff; }
-.bubble.bot { align-self: flex-start; background: #fff; border: 1px solid var(--line); }
-.bubble.sys { align-self: center; background: transparent; color: #888; font-size: 0.85rem; }
+.bubble.user {
+  align-self: flex-end;
+  white-space: pre-wrap;
+  background: linear-gradient(135deg, #292524, #1c1917);
+  color: #fff;
+  border-bottom-right-radius: 4px;
+}
+.bubble.bot {
+  align-self: flex-start;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-bottom-left-radius: 4px;
+  box-shadow: 0 2px 8px rgba(28, 25, 23, .03);
+}
+.bubble.sys {
+  align-self: center;
+  white-space: pre-wrap;
+  background: transparent;
+  color: #888;
+  font-size: 0.84rem;
+}
+.md-body :deep(p) { margin: 0; }
+.md-body :deep(p + p) { margin-top: 6px; }
+.md-body :deep(ul),
+.md-body :deep(ol) { margin: 6px 0; padding-left: 1.25rem; }
+.md-body :deep(li + li) { margin-top: 2px; }
+.md-body :deep(code) {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #f5f5f4;
+  border: 1px solid #e7e5e4;
+  font-size: .85em;
+}
+.md-body :deep(strong) { font-weight: 600; color: var(--ink); }
 .confirm-card {
   margin-top: 12px;
   padding: 12px 14px;

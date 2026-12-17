@@ -18,6 +18,15 @@ export function fetchMe() {
   return getData<MemberProfile>('/user/app/members/me')
 }
 
+export function updateMe(payload: {
+  nickname?: string
+  avatar?: string
+  gender?: 'UNKNOWN' | 'MALE' | 'FEMALE'
+  birthday?: string | null
+}) {
+  return putData<void>('/user/app/members/me', payload)
+}
+
 export function logout() {
   return postData<void>('/user/app/members/logout')
 }
@@ -37,6 +46,22 @@ export function createAddress(payload: {
   isDefault?: boolean
 }) {
   return postData<number>('/user/app/addresses', payload)
+}
+
+export function updateAddress(
+  id: number,
+  payload: {
+    receiverName: string
+    receiverPhone: string
+    province: string
+    city: string
+    region: string
+    detailAddress: string
+    postCode?: string
+    isDefault?: boolean
+  },
+) {
+  return putData<void>(`/user/app/addresses/${id}`, payload)
 }
 
 export function setDefaultAddress(id: number) {

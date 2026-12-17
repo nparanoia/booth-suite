@@ -1,95 +1,140 @@
-# 业务定义已并入 docker-compose.yml。本文件仅兼容旧双 -f 命令（叠加相同服务，无额外效果）：
-#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose-apps.yml --env-file deploy/.env up -d
+# 业务定义已并入 docker-compose.yml。本文件仅兼容旧双 -f 命令，保持与主文件一致的多阶段镜像与环境透传：
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose-apps.yml --env-file deploy/.env up -d --build
 # 新用法只需：
-#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
 name: booth-cloud
 
 services:
   booth-user:
-    image: eclipse-temurin:17-jre-jammy
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        MODULE: booth-user
+        APP_PORT: 8081
+    image: booth/booth-user:local
+    pull_policy: missing
     container_name: booth-app-user
-    volumes:
-      - ../booth-user/target/booth-user-1.0.0-SNAPSHOT.jar:/app.jar:ro
-    command: ["java", "-jar", "/app.jar"]
     environment:
       MYSQL_HOST: mysql
+      MYSQL_USER: ${MYSQL_USER:-booth}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-booth123}
       REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       NACOS_ADDR: nacos:8848
+      NACOS_USERNAME: ${NACOS_USERNAME:-}
+      NACOS_PASSWORD: ${NACOS_PASSWORD:-}
       RABBITMQ_HOST: rabbitmq
+      BOOTH_SECURITY_SECRET: ${BOOTH_SECURITY_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      BOOTH_SECURITY_ALLOW_DEV_SECRET: ${BOOTH_SECURITY_ALLOW_DEV_SECRET:-${BOOTH_PAY_ALLOW_DEV_SECRET:-false}}
       BOOTH_PAY_MOCK_ENABLED: ${BOOTH_PAY_MOCK_ENABLED:-false}
       BOOTH_PAY_ALLOW_DEV_SECRET: ${BOOTH_PAY_ALLOW_DEV_SECRET:-false}
       API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
       MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: ${MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE:-health,info}
+      ZIPKIN_ENDPOINT: ${ZIPKIN_ENDPOINT:-http://zipkin:9411/api/v2/spans}
+      TRACING_SAMPLE_PROBABILITY: ${TRACING_SAMPLE_PROBABILITY:-1.0}
     ports:
       - "8081:8081"
-    depends_on:
-      mysql:
-        condition: service_healthy
-      nacos:
-        condition: service_started
-      redis:
-        condition: service_started
+    mem_limit: 512m
+    cpus: 0.75
 
   booth-product:
-    image: eclipse-temurin:17-jre-jammy
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        MODULE: booth-product
+        APP_PORT: 8082
+    image: booth/booth-product:local
+    pull_policy: missing
     container_name: booth-app-product
-    volumes:
-      - ../booth-product/target/booth-product-1.0.0-SNAPSHOT.jar:/app.jar:ro
-    command: ["java", "-jar", "/app.jar"]
     environment:
       MYSQL_HOST: mysql
+      MYSQL_USER: ${MYSQL_USER:-booth}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-booth123}
       REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       NACOS_ADDR: nacos:8848
+      NACOS_USERNAME: ${NACOS_USERNAME:-}
+      NACOS_PASSWORD: ${NACOS_PASSWORD:-}
       RABBITMQ_HOST: rabbitmq
+      BOOTH_SECURITY_SECRET: ${BOOTH_SECURITY_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      BOOTH_SECURITY_ALLOW_DEV_SECRET: ${BOOTH_SECURITY_ALLOW_DEV_SECRET:-${BOOTH_PAY_ALLOW_DEV_SECRET:-false}}
+      BOOTH_ORDER_PAY_TIMEOUT: ${BOOTH_ORDER_PAY_TIMEOUT:-30m}
+      API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: ${MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE:-health,info}
+      ZIPKIN_ENDPOINT: ${ZIPKIN_ENDPOINT:-http://zipkin:9411/api/v2/spans}
+      TRACING_SAMPLE_PROBABILITY: ${TRACING_SAMPLE_PROBABILITY:-1.0}
     ports:
       - "8082:8082"
-    depends_on:
-      mysql:
-        condition: service_healthy
-      nacos:
-        condition: service_started
+    mem_limit: 512m
+    cpus: 0.75
 
   booth-trade:
-    image: eclipse-temurin:17-jre-jammy
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        MODULE: booth-trade
+        APP_PORT: 8083
+    image: booth/booth-trade:local
+    pull_policy: missing
     container_name: booth-app-trade
-    volumes:
-      - ../booth-trade/target/booth-trade-1.0.0-SNAPSHOT.jar:/app.jar:ro
-    command: ["java", "-jar", "/app.jar"]
     environment:
       MYSQL_HOST: mysql
+      MYSQL_USER: ${MYSQL_USER:-booth}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-booth123}
       REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       NACOS_ADDR: nacos:8848
+      NACOS_USERNAME: ${NACOS_USERNAME:-}
+      NACOS_PASSWORD: ${NACOS_PASSWORD:-}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USER: ${RABBITMQ_USER:-booth}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-booth123}
+      BOOTH_SECURITY_SECRET: ${BOOTH_SECURITY_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      BOOTH_SECURITY_ALLOW_DEV_SECRET: ${BOOTH_SECURITY_ALLOW_DEV_SECRET:-${BOOTH_PAY_ALLOW_DEV_SECRET:-false}}
+      BOOTH_ORDER_PAY_TIMEOUT: ${BOOTH_ORDER_PAY_TIMEOUT:-30m}
       BOOTH_PAY_MOCK_ENABLED: ${BOOTH_PAY_MOCK_ENABLED:-false}
       BOOTH_PAY_ALLOW_DEV_SECRET: ${BOOTH_PAY_ALLOW_DEV_SECRET:-false}
       API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
       MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: ${MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE:-health,info}
+      ZIPKIN_ENDPOINT: ${ZIPKIN_ENDPOINT:-http://zipkin:9411/api/v2/spans}
+      TRACING_SAMPLE_PROBABILITY: ${TRACING_SAMPLE_PROBABILITY:-1.0}
     ports:
       - "8083:8083"
-    depends_on:
-      mysql:
-        condition: service_healthy
-      nacos:
-        condition: service_started
-      rabbitmq:
-        condition: service_started
+    mem_limit: 512m
+    cpus: 0.75
 
   booth-gateway:
-    image: eclipse-temurin:17-jre-jammy
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        MODULE: booth-gateway
+        APP_PORT: 8080
+    image: booth/booth-gateway:local
+    pull_policy: missing
     container_name: booth-app-gateway
-    volumes:
-      - ../booth-gateway/target/booth-gateway-1.0.0-SNAPSHOT.jar:/app.jar:ro
-    command: ["java", "-jar", "/app.jar"]
     environment:
       REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       NACOS_ADDR: nacos:8848
+      NACOS_USERNAME: ${NACOS_USERNAME:-}
+      NACOS_PASSWORD: ${NACOS_PASSWORD:-}
+      BOOTH_SECURITY_SECRET: ${BOOTH_SECURITY_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      BOOTH_SECURITY_ALLOW_DEV_SECRET: ${BOOTH_SECURITY_ALLOW_DEV_SECRET:-${BOOTH_PAY_ALLOW_DEV_SECRET:-false}}
+      BOOTH_TRUSTED_PROXY_HOPS: ${BOOTH_TRUSTED_PROXY_HOPS:-0}
+      SECKILL_GATEWAY_QPS: ${SECKILL_GATEWAY_QPS:-25}
+      SECKILL_GATEWAY_USER_QPS: ${SECKILL_GATEWAY_USER_QPS:-5}
+      SECKILL_GATEWAY_INTERVAL_SEC: ${SECKILL_GATEWAY_INTERVAL_SEC:-1}
+      LOGIN_GATEWAY_QPS: ${LOGIN_GATEWAY_QPS:-10}
+      LOGIN_GATEWAY_INTERVAL_SEC: ${LOGIN_GATEWAY_INTERVAL_SEC:-1}
+      API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: ${MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE:-health,info}
+      ZIPKIN_ENDPOINT: ${ZIPKIN_ENDPOINT:-http://zipkin:9411/api/v2/spans}
+      TRACING_SAMPLE_PROBABILITY: ${TRACING_SAMPLE_PROBABILITY:-1.0}
     ports:
       - "8080:8080"
-    depends_on:
-      - booth-user
-      - booth-product
-      - booth-trade
-      - nacos
-      - redis
+    mem_limit: 512m
+    cpus: 0.75

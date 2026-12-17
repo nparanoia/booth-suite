@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -80,23 +81,23 @@ public class CouponService {
         return mine.getId();
     }
 
-    public List<MemberCoupon> usable(Long memberId, BigDecimal goodsAmount, Set<Long> categoryIds, Set<Long> productIds) {
+    public List<MemberCoupon> usable(Long memberId, List<CouponOrderItem> items) {
         List<MemberCoupon> mine = listMine(memberId, MemberCouponStatus.UNUSED);
         return mine.stream().filter(item -> {
             Coupon coupon = couponMapper.selectById(item.getCouponId());
-            return coupon != null && applicable(coupon, goodsAmount, categoryIds, productIds, true);
+            return coupon != null && applicable(coupon, items, true);
         }).toList();
     }
 
     @Transactional(rollbackFor = Exception.class)
-    public BigDecimal lockForOrder(Long memberId, Long memberCouponId, String orderSn, BigDecimal goodsAmount,
-                                   Set<Long> categoryIds, Set<Long> productIds) {
+    public CouponSelection lockForOrder(Long memberId, Long memberCouponId, String orderSn, List<CouponOrderItem> items) {
         MemberCoupon mine = memberCouponMapper.selectOne(Wrappers.<MemberCoupon>lambdaQuery()
                 .eq(MemberCoupon::getId, memberCouponId)
                 .eq(MemberCoupon::getMemberId, memberId));
         BizException.throwIf(mine == null, TradeErrorCode.COUPON_NOT_FOUND);
         Coupon coupon = requireCoupon(mine.getCouponId());
-        BizException.throwIf(!applicable(coupon, goodsAmount, categoryIds, productIds, true), TradeErrorCode.COUPON_NOT_APPLICABLE);
+        Set<Long> eligible = eligibleSkuIds(coupon, items);
+        BizException.throwIf(!applicable(coupon, items, eligible, true), TradeErrorCode.COUPON_NOT_APPLICABLE);
         int locked = memberCouponMapper.update(null, Wrappers.<MemberCoupon>lambdaUpdate()
                 .set(MemberCoupon::getStatus, MemberCouponStatus.LOCKED)
                 .set(MemberCoupon::getOrderSn, orderSn)
@@ -105,7 +106,7 @@ public class CouponService {
                 .eq(MemberCoupon::getMemberId, memberId)
                 .eq(MemberCoupon::getStatus, MemberCouponStatus.UNUSED));
         BizException.throwIf(locked == 0, TradeErrorCode.COUPON_UNAVAILABLE);
-        return coupon.getAmount();
+        return new CouponSelection(coupon.getAmount(), eligible);
     }
 
     public void unlock(String orderSn) {
@@ -129,27 +130,62 @@ public class CouponService {
         return memberCouponMapper.expireUnused();
     }
 
-    public boolean applicable(Coupon coupon, BigDecimal goodsAmount, Set<Long> categoryIds, Set<Long> productIds, boolean checkUseTime) {
-        if (coupon.getStatus() != ReleaseStatus.RELEASED) {
-            return false;
+    public boolean applicable(Coupon coupon, List<CouponOrderItem> items, boolean checkUseTime) {
+        return applicable(coupon, items, eligibleSkuIds(coupon, items), checkUseTime);
+    }
+
+    public Set<Long> eligibleSkuIds(Coupon coupon, List<CouponOrderItem> items) {
+        if (coupon.getUseType() == null || coupon.getUseType() == 0) {
+            return null;
         }
-        if (goodsAmount.compareTo(coupon.getMinPoint()) < 0) {
-            return false;
+        Set<Long> targets = scopeMapper.selectList(Wrappers.<CouponScope>lambdaQuery()
+                        .eq(CouponScope::getCouponId, coupon.getId())
+                        .eq(CouponScope::getScopeType, coupon.getUseType()))
+                .stream()
+                .map(CouponScope::getTargetId)
+                .collect(Collectors.toSet());
+        Set<Long> eligible = new HashSet<>();
+        for (CouponOrderItem item : items) {
+            Long actual = coupon.getUseType() == 1 ? item.categoryId() : item.productId();
+            if (actual != null && targets.contains(actual)) {
+                eligible.add(item.skuId());
+            }
         }
-        if (coupon.getAmount().compareTo(goodsAmount.subtract(OrderPricing.MIN_PAY)) > 0) {
+        return Set.copyOf(eligible);
+    }
+
+    private boolean applicable(Coupon coupon, List<CouponOrderItem> items, Set<Long> eligibleSkuIds, boolean checkUseTime) {
+        if (coupon.getStatus() != ReleaseStatus.RELEASED || items == null || items.isEmpty()) {
             return false;
         }
         LocalDateTime now = LocalDateTime.now();
         if (checkUseTime && (now.isBefore(coupon.getUseStartTime()) || now.isAfter(coupon.getUseEndTime()))) {
             return false;
         }
-        if (coupon.getUseType() == null || coupon.getUseType() == 0) {
-            return true;
+        BigDecimal totalGoods = items.stream()
+                .map(CouponOrderItem::amount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal eligibleAmount = eligibleSkuIds == null
+                ? totalGoods
+                : items.stream()
+                        .filter(item -> eligibleSkuIds.contains(item.skuId()))
+                        .map(CouponOrderItem::amount)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (eligibleAmount.signum() <= 0) {
+            return false;
         }
-        Set<Long> targets = scopeMapper.selectList(Wrappers.<CouponScope>lambdaQuery()
-                        .eq(CouponScope::getCouponId, coupon.getId()))
-                .stream().map(CouponScope::getTargetId).collect(Collectors.toSet());
-        Set<Long> actual = coupon.getUseType() == 1 ? categoryIds : productIds;
-        return actual.stream().anyMatch(targets::contains);
+        if (eligibleAmount.compareTo(coupon.getMinPoint()) < 0) {
+            return false;
+        }
+        if (coupon.getAmount().compareTo(eligibleAmount) > 0) {
+            return false;
+        }
+        return coupon.getAmount().compareTo(totalGoods.subtract(OrderPricing.MIN_PAY)) <= 0;
+    }
+
+    public record CouponOrderItem(Long skuId, Long productId, Long categoryId, BigDecimal amount) {
+    }
+
+    public record CouponSelection(BigDecimal amount, Set<Long> eligibleSkuIds) {
     }
 }

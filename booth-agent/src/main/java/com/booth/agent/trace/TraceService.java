@@ -64,7 +64,7 @@ public class TraceService {
         boolean hit = response.sources() != null && !response.sources().isEmpty();
         append(memberToken, new TurnTrace(
                 response.conversationId(),
-                Tokens.fingerprint(memberToken),
+                Tokens.identityHash(memberToken),
                 response.intent(),
                 hit,
                 tools,
@@ -91,7 +91,7 @@ public class TraceService {
         }
         append(memberToken, new TurnTrace(
                 id,
-                Tokens.fingerprint(memberToken),
+                Tokens.identityHash(memberToken),
                 intent,
                 false,
                 List.of(tool),
@@ -132,7 +132,7 @@ public class TraceService {
     }
 
     private static String key(String memberToken, String conversationId) {
-        return PREFIX + Tokens.fingerprint(memberToken) + ":" + conversationId;
+        return PREFIX + Tokens.identityHash(memberToken) + ":" + conversationId;
     }
 
     private static long elapsed(long startedNanos) {

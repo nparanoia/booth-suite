@@ -9,10 +9,16 @@ public record ChatRequest(
         @Size(max = 1000) String message,
         @Size(max = 64) String conversationId,
         @Size(max = 64) String contextOrderSn,
-        @Size(max = 32) String contextHint
+        @Size(max = 32) String contextHint,
+        @Size(max = 32) String provider,
+        @Size(max = 64) String model
 ) {
     public ChatRequest(String message, String conversationId) {
-        this(message, conversationId, null, null);
+        this(message, conversationId, null, null, null, null);
+    }
+
+    public ChatRequest(String message, String conversationId, String contextOrderSn, String contextHint) {
+        this(message, conversationId, contextOrderSn, contextHint, null, null);
     }
 
     public boolean hasContextOrderSn() {

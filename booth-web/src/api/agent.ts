@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { createSseParser } from '@/utils/sse'
 
 const agentBase = () => import.meta.env.VITE_AGENT_BASE || '/agent'
 
@@ -25,6 +26,28 @@ export interface AgentChatPayload {
   conversationId: string
   contextOrderSn?: string
   contextHint?: string
+  provider?: string
+  model?: string
+}
+
+export interface AgentProviderCatalogItem {
+  id: string
+  label: string
+  model: string
+  models: string[]
+}
+
+export interface AgentModelsBody {
+  enabled: boolean
+  activeProvider: string
+  activeModel: string
+  fallbackEnabled: boolean
+  providers: AgentProviderCatalogItem[]
+}
+
+export interface AgentStreamErrorMeta {
+  status?: number
+  retryable: boolean
 }
 
 export type AgentStreamHandlers = {
@@ -32,7 +55,7 @@ export type AgentStreamHandlers = {
   onProgress?: (text: string) => void
   onToken?: (text: string) => void
   onDone?: (body: AgentChatBody) => void
-  onError?: (message: string) => void
+  onError?: (message: string, meta?: AgentStreamErrorMeta) => void
   onCancelled?: () => void
 }
 
@@ -72,6 +95,13 @@ export function unwrapAgentResult<T>(payload: unknown): T {
   return payload as T
 }
 
+export async function fetchAgentModels(): Promise<AgentModelsBody> {
+  const { data } = await axios.get(`${agentBase()}/app/chat/models`, {
+    timeout: 8_000,
+  })
+  return unwrapAgentResult<AgentModelsBody>(data)
+}
+
 export async function postChatSync(
   token: string,
   payload: AgentChatPayload,
@@ -94,6 +124,42 @@ export function postChatStream(
   handlers: AgentStreamHandlers,
 ): AbortController {
   const controller = new AbortController()
+  let started = false
+  let terminalSeen = false
+
+  function isRetryableStatus(status: number): boolean {
+    return status === 404 || status === 405 || status === 406 || status === 415 || status >= 500
+  }
+
+  const parser = createSseParser(({ event: eventName, data }) => {
+    let payloadJson: Record<string, unknown> = {}
+    try {
+      payloadJson = JSON.parse(data) as Record<string, unknown>
+    } catch {
+      payloadJson = { text: data }
+    }
+    if (eventName === 'started') {
+      started = true
+      handlers.onStarted?.(
+        String(payloadJson.runId || ''),
+        payloadJson.conversationId ? String(payloadJson.conversationId) : undefined,
+      )
+    } else if (eventName === 'progress') {
+      handlers.onProgress?.(String(payloadJson.text || '处理中'))
+    } else if (eventName === 'token') {
+      handlers.onToken?.(String(payloadJson.text || ''))
+    } else if (eventName === 'cancelled') {
+      terminalSeen = true
+      handlers.onCancelled?.()
+    } else if (eventName === 'done') {
+      terminalSeen = true
+      handlers.onDone?.(payloadJson as AgentChatBody)
+    } else if (eventName === 'error') {
+      terminalSeen = true
+      handlers.onError?.(String(payloadJson.message || '客服出错了'), { retryable: false })
+    }
+  })
+
   void (async () => {
     try {
       const res = await fetch(`${agentBase()}/app/chat/stream`, {
@@ -114,61 +180,36 @@ export function postChatStream(
         } catch {
           /* ignore */
         }
-        handlers.onError?.(message)
+        terminalSeen = true
+        handlers.onError?.(message, {
+          status: res.status,
+          retryable: isRetryableStatus(res.status),
+        })
         return
       }
       if (!res.body) {
-        handlers.onError?.('浏览器不支持流式响应')
+        terminalSeen = true
+        handlers.onError?.('浏览器不支持流式响应', { retryable: true })
         return
       }
       const reader = res.body.getReader()
       const decoder = new TextDecoder('utf-8')
-      let buffer = ''
       while (true) {
         const { value, done } = await reader.read()
         if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const chunks = buffer.split('\n\n')
-        buffer = chunks.pop() || ''
-        for (const chunk of chunks) {
-          const lines = chunk.split('\n')
-          let eventName = 'message'
-          let data = ''
-          for (const line of lines) {
-            if (line.startsWith('event:')) eventName = line.slice(6).trim()
-            if (line.startsWith('data:')) data += line.slice(5).trim()
-          }
-          if (!data) continue
-          let payloadJson: Record<string, unknown> = {}
-          try {
-            payloadJson = JSON.parse(data) as Record<string, unknown>
-          } catch {
-            payloadJson = { text: data }
-          }
-          if (eventName === 'started') {
-            handlers.onStarted?.(
-              String(payloadJson.runId || ''),
-              payloadJson.conversationId ? String(payloadJson.conversationId) : undefined,
-            )
-          } else if (eventName === 'progress') {
-            handlers.onProgress?.(String(payloadJson.text || '处理中'))
-          } else if (eventName === 'token') {
-            handlers.onToken?.(String(payloadJson.text || ''))
-          } else if (eventName === 'cancelled') {
-            handlers.onCancelled?.()
-          } else if (eventName === 'done') {
-            handlers.onDone?.(payloadJson as AgentChatBody)
-          } else if (eventName === 'error') {
-            handlers.onError?.(String(payloadJson.message || '客服出错了'))
-          }
-        }
+        parser.feed(decoder.decode(value, { stream: true }))
+      }
+      parser.feed(decoder.decode())
+      parser.flush()
+      if (!terminalSeen && !controller.signal.aborted) {
+        handlers.onError?.('流式连接意外中断，请重试', { retryable: false })
       }
     } catch (error) {
       if (controller.signal.aborted) {
         handlers.onCancelled?.()
         return
       }
-      handlers.onError?.(agentErrorMessage(error))
+      handlers.onError?.(agentErrorMessage(error), { retryable: !started })
     }
   })()
   return controller

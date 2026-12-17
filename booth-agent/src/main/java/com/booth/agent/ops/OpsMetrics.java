@@ -5,6 +5,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.booth.agent.confirm.ConfirmStore;
 import com.booth.agent.trace.TurnTrace;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.HashOperations;
@@ -16,9 +19,11 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
- * 按自然日汇总轨迹计数，供运营面板。运行时优先用 Redis Hash + HINCRBY 原子计数，单测回落 ConfirmStore。
+ * 按自然日汇总轨迹计数，供运营面板；同步导出 Micrometer/Prometheus 业务指标。
+ * 运行时优先用 Redis Hash + HINCRBY 原子计数，单测回落 ConfirmStore。
  */
 @Service
 public class OpsMetrics {
@@ -32,26 +37,38 @@ public class OpsMetrics {
     private final ConfirmStore store;
     private final ObjectMapper objectMapper;
     private final StringRedisTemplate redis;
+    private final MeterRegistry meterRegistry;
 
     public OpsMetrics(ConfirmStore store, ObjectMapper objectMapper) {
-        this(store, objectMapper, (StringRedisTemplate) null);
+        this(store, objectMapper, (StringRedisTemplate) null, (MeterRegistry) null);
     }
 
     @Autowired
-    public OpsMetrics(ConfirmStore store, ObjectMapper objectMapper, ObjectProvider<StringRedisTemplate> redisProvider) {
-        this(store, objectMapper, redisProvider == null ? null : redisProvider.getIfAvailable());
+    public OpsMetrics(ConfirmStore store, ObjectMapper objectMapper,
+                      ObjectProvider<StringRedisTemplate> redisProvider,
+                      ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        this(store, objectMapper,
+                redisProvider == null ? null : redisProvider.getIfAvailable(),
+                meterRegistryProvider == null ? null : meterRegistryProvider.getIfAvailable());
     }
 
     OpsMetrics(ConfirmStore store, ObjectMapper objectMapper, StringRedisTemplate redis) {
+        this(store, objectMapper, redis, null);
+    }
+
+    public OpsMetrics(ConfirmStore store, ObjectMapper objectMapper,
+                      StringRedisTemplate redis, MeterRegistry meterRegistry) {
         this.store = store;
         this.objectMapper = objectMapper;
         this.redis = redis;
+        this.meterRegistry = meterRegistry;
     }
 
     public void observe(TurnTrace trace) {
         if (trace == null) {
             return;
         }
+        recordMicrometer(trace);
         String day = LocalDate.now(ZONE).toString();
         if (redis != null) {
             observeRedis(day, trace);
@@ -61,6 +78,54 @@ public class OpsMetrics {
             DayBucket bucket = load(day);
             applyTrace(bucket, trace);
             save(day, bucket);
+        }
+    }
+
+    private void recordMicrometer(TurnTrace trace) {
+        if (meterRegistry == null) {
+            return;
+        }
+        boolean syntheticWrite = isSyntheticWriteTrace(trace);
+        if (!syntheticWrite) {
+            String intent = trace.intent() == null || trace.intent().isBlank() ? "UNKNOWN" : trace.intent();
+            Counter.builder("booth.agent.chat.requests")
+                    .description("智能客服对话请求数")
+                    .tag("intent", intent)
+                    .register(meterRegistry)
+                    .increment();
+            Timer.builder("booth.agent.chat.latency")
+                    .description("智能客服单轮对话耗时")
+                    .tag("intent", intent)
+                    .publishPercentileHistogram()
+                    .register(meterRegistry)
+                    .record(Math.max(0L, trace.elapsedMs()), TimeUnit.MILLISECONDS);
+            if ("POLICY".equals(intent)) {
+                Counter.builder("booth.agent.policy.retrieval")
+                        .description("政策 RAG 检索命中情况")
+                        .tag("outcome", trace.retrievalHit() ? "hit" : "miss")
+                        .register(meterRegistry)
+                        .increment();
+            }
+            if (trace.errorCode() != null && !trace.errorCode().isBlank()) {
+                Counter.builder("booth.agent.tool.errors")
+                        .description("智能客服工具调用异常数")
+                        .tag("error", trace.errorCode())
+                        .register(meterRegistry)
+                        .increment();
+            }
+        } else if (trace.tools() != null) {
+            String outcome = trace.errorCode() == null ? "success" : "fail";
+            for (String tool : trace.tools()) {
+                if (tool == null || tool.isBlank()) {
+                    continue;
+                }
+                Counter.builder("booth.agent.write.executions")
+                        .description("智能客服确认写操作执行数")
+                        .tag("action", tool)
+                        .tag("outcome", outcome)
+                        .register(meterRegistry)
+                        .increment();
+            }
         }
     }
 

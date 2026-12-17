@@ -3,6 +3,7 @@ package com.booth.trade.support;
 public final class SeckillKeys {
 
     private static final String PREFIX = "booth:seckill:";
+    public static final String CORRELATION_PREFIX = "seckill:";
 
     private SeckillKeys() {
     }
@@ -38,5 +39,21 @@ public final class SeckillKeys {
 
     public static String revert(String token) {
         return PREFIX + "revert:" + token;
+    }
+
+    public static String pendingDispatch() {
+        return PREFIX + "dispatch:pending";
+    }
+
+    public static String dispatchPayload(String requestId) {
+        return PREFIX + "dispatch:payload:" + requestId;
+    }
+
+    public static String dispatchAttempts(String requestId) {
+        return PREFIX + "dispatch:attempts:" + requestId;
+    }
+
+    public static String queuedIndex() {
+        return PREFIX + "queued";
     }
 }

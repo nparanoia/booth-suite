@@ -26,6 +26,8 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class OrderRepairService {
 
+    private static final int COUPON_BATCH_SIZE = 100;
+    private static final int COUPON_MAX_BATCHES = 20;
     private static final Set<OrderStatus> PAID = EnumSet.of(
             OrderStatus.WAIT_DELIVER, OrderStatus.DELIVERED, OrderStatus.COMPLETED);
 
@@ -36,24 +38,38 @@ public class OrderRepairService {
     private final IntegrationInnerClient integrationInnerClient;
 
     public void repairCoupons() {
-        List<MemberCoupon> locked = memberCouponMapper.selectList(Wrappers.<MemberCoupon>lambdaQuery()
-                .eq(MemberCoupon::getStatus, MemberCouponStatus.LOCKED)
-                .isNotNull(MemberCoupon::getOrderSn)
-                .orderByAsc(MemberCoupon::getId)
-                .last("LIMIT 100"));
-        for (MemberCoupon coupon : locked) {
-            String orderSn = coupon.getOrderSn();
-            try {
-                TradeOrder order = orderLifecycleService.find(orderSn);
-                if (order == null || order.getStatus() == OrderStatus.CLOSED) {
-                    couponService.unlock(orderSn);
-                    log.info("对账解锁优惠券，orderSn={}", orderSn);
-                } else if (PAID.contains(order.getStatus())) {
-                    couponService.markUsed(orderSn);
-                    log.info("对账核销优惠券，orderSn={}", orderSn);
+        LocalDateTime cutoff = LocalDateTime.now().minusMinutes(2);
+        long lastId = 0L;
+        for (int batch = 0; batch < COUPON_MAX_BATCHES; batch++) {
+            List<MemberCoupon> locked = memberCouponMapper.selectList(Wrappers.<MemberCoupon>lambdaQuery()
+                    .eq(MemberCoupon::getStatus, MemberCouponStatus.LOCKED)
+                    .isNotNull(MemberCoupon::getOrderSn)
+                    .isNotNull(MemberCoupon::getLockTime)
+                    .lt(MemberCoupon::getLockTime, cutoff)
+                    .gt(MemberCoupon::getId, lastId)
+                    .orderByAsc(MemberCoupon::getId)
+                    .last("LIMIT " + COUPON_BATCH_SIZE));
+            if (locked.isEmpty()) {
+                break;
+            }
+            for (MemberCoupon coupon : locked) {
+                lastId = coupon.getId();
+                String orderSn = coupon.getOrderSn();
+                try {
+                    TradeOrder order = orderLifecycleService.find(orderSn);
+                    if (order == null || order.getStatus() == OrderStatus.CLOSED) {
+                        couponService.unlock(orderSn);
+                        log.info("对账解锁优惠券，orderSn={}", orderSn);
+                    } else if (PAID.contains(order.getStatus())) {
+                        couponService.markUsed(orderSn);
+                        log.info("对账核销优惠券，orderSn={}", orderSn);
+                    }
+                } catch (RuntimeException e) {
+                    log.warn("对账优惠券失败，orderSn={}", orderSn, e);
                 }
-            } catch (RuntimeException e) {
-                log.warn("对账优惠券失败，orderSn={}", orderSn, e);
+            }
+            if (locked.size() < COUPON_BATCH_SIZE) {
+                break;
             }
         }
     }

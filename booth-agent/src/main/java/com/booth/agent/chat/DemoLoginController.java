@@ -10,6 +10,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -24,21 +27,32 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 演示页登录代理，避免浏览器跨域打网关。
- * 不接受客户端自定义 gateway（防 SSRF）；同一 IP 短时间失败次数有上限。
+ * 默认关闭，需显式配置 {@code booth.agent.demo-login-enabled=true} 才挂载。
+ * 不接受客户端自定义 gateway（防 SSRF）；同一 IP 短时间失败次数有上限且缓存有界。
  */
 @Tag(name = "演示")
 @RestController
 @RequestMapping("/app/demo")
+@ConditionalOnProperty(name = "booth.agent.demo-login-enabled", havingValue = "true", matchIfMissing = false)
 public class DemoLoginController {
 
     private static final int WINDOW_MS = 60_000;
     private static final int MAX_FAILS = 20;
+    private static final int MAX_TRACKED_IPS = 4096;
 
     private final RestClient restClient;
+    private final int trustedProxyHops;
     private final ConcurrentHashMap<String, Window> fails = new ConcurrentHashMap<>();
 
     public DemoLoginController(RestClient.Builder restClientBuilder, BoothAgentProperties properties) {
+        this(restClientBuilder, properties, 0);
+    }
+
+    @Autowired
+    public DemoLoginController(RestClient.Builder restClientBuilder, BoothAgentProperties properties,
+                               @Value("${booth.agent.trusted-proxy-hops:0}") int trustedProxyHops) {
         this.restClient = restClientBuilder.baseUrl(properties.gatewayBaseUrl()).build();
+        this.trustedProxyHops = Math.max(0, trustedProxyHops);
     }
 
     @Operation(summary = "演示登录", description = "只转发到配置的商城网关会员登录，返回 token")
@@ -91,6 +105,12 @@ public class DemoLoginController {
 
     private void recordFail(String ip) {
         long now = System.currentTimeMillis();
+        if (fails.size() >= MAX_TRACKED_IPS && !fails.containsKey(ip)) {
+            fails.entrySet().removeIf(entry -> now - entry.getValue().startedAt > WINDOW_MS);
+            if (fails.size() >= MAX_TRACKED_IPS) {
+                fails.clear();
+            }
+        }
         fails.compute(ip, (key, old) -> {
             if (old == null || now - old.startedAt > WINDOW_MS) {
                 return new Window(now, new AtomicInteger(1));
@@ -100,13 +120,25 @@ public class DemoLoginController {
         });
     }
 
-    private static String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            String[] parts = forwarded.split(",");
-            return parts[parts.length - 1].trim();
+    private String clientIp(HttpServletRequest request) {
+        if (trustedProxyHops > 0) {
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (forwarded != null && !forwarded.isBlank()) {
+                String[] parts = forwarded.split(",");
+                int index = parts.length - trustedProxyHops;
+                if (index >= 0 && index < parts.length) {
+                    String candidate = parts[index].trim();
+                    if (!candidate.isEmpty()) {
+                        return candidate;
+                    }
+                }
+            }
         }
         return request.getRemoteAddr() == null ? "unknown" : request.getRemoteAddr();
+    }
+
+    int trackedIpCount() {
+        return fails.size();
     }
 
     public record DemoLoginRequest(

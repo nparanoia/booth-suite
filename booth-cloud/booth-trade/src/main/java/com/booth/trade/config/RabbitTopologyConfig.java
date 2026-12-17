@@ -1,7 +1,9 @@
 package com.booth.trade.config;
 
 import com.booth.trade.service.LocalMessageService;
+import com.booth.trade.service.SeckillDispatchService;
 import com.booth.trade.support.OrderMq;
+import com.booth.trade.support.SeckillKeys;
 import com.booth.trade.support.SeckillMq;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
@@ -57,18 +59,34 @@ public class RabbitTopologyConfig {
     }
 
     @Bean
-    public RabbitTemplateCustomizer localMessageConfirms(LocalMessageService localMessageService) {
+    public RabbitTemplateCustomizer localMessageConfirms(LocalMessageService localMessageService,
+                                                       SeckillDispatchService seckillDispatchService) {
         return template -> {
             // 延迟消息带上 x-booth-mandatory=false。延迟插件会对每条超时消息回一条 return，不能把它当成路由失败
             template.setMandatoryExpressionString("messageProperties.headers['x-booth-mandatory']");
             template.setConfirmCallback((correlation, ack, cause) -> {
-                if (correlation == null || correlation.getId() == null || !ack) {
+                if (correlation == null || correlation.getId() == null) {
                     return;
                 }
-                localMessageService.markConfirmed(correlation.getId());
+                String id = correlation.getId();
+                if (id.startsWith(SeckillKeys.CORRELATION_PREFIX)) {
+                    seckillDispatchService.onConfirm(id.substring(SeckillKeys.CORRELATION_PREFIX.length()), ack, cause);
+                    return;
+                }
+                if (ack) {
+                    localMessageService.markConfirmed(id);
+                } else {
+                    localMessageService.markNacked(id, cause);
+                }
             });
             template.setReturnsCallback(returned -> {
                 String messageId = returned.getMessage().getMessageProperties().getCorrelationId();
+                if (messageId != null && messageId.startsWith(SeckillKeys.CORRELATION_PREFIX)) {
+                    seckillDispatchService.onUnroutable(
+                            messageId.substring(SeckillKeys.CORRELATION_PREFIX.length()),
+                            returned.getReplyText());
+                    return;
+                }
                 localMessageService.markUnroutable(messageId, returned.getReplyText());
             });
         };

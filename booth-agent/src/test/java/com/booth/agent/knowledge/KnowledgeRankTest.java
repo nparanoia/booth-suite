@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class KnowledgeRankTest {
@@ -70,5 +71,43 @@ class KnowledgeRankTest {
 
         assertTrue(!KnowledgeRank.pick(List.of(belowThreshold), 1, 0.72).hit());
         assertTrue(KnowledgeRank.pickTopK(List.of(belowThreshold), 1, 0.72, 3).isEmpty());
+    }
+
+    @Test
+    void includesShortSpecificDomainTermsWhileRefusingGenericShortQuestions() {
+        List<String> freight = KnowledgeRank.phrases("运费险");
+        List<String> invoice = KnowledgeRank.phrases("开发票");
+        assertTrue(freight.contains("运费险"));
+        assertTrue(invoice.contains("开发票"));
+        assertTrue(KnowledgeRank.phrases("怎么退").isEmpty());
+        assertFalse(KnowledgeRank.phrases("能帮我把发票金额多开一点报销吗").contains("发票"));
+        assertEquals(0, KnowledgeRank.phraseHits("退货政策里的海外仓怎么退", "七天无理由退货", POLICY));
+
+        List<String> seckillTerms = KnowledgeRank.phrases("抢购特价活动每个人最多买几件");
+        assertTrue(seckillTerms.contains("抢购"));
+        assertTrue(seckillTerms.contains("特价"));
+        String seckillHeading = "秒杀资格与单人限购";
+        String seckillBody = "限时秒杀活动开放抢购，设有单人限购件数，抢购特价商品不与满减叠加。";
+        assertTrue(KnowledgeRank.phraseHits("抢购特价活动每个人最多买几件", seckillHeading, seckillBody) >= 1);
+    }
+
+    @Test
+    void sameSourceAndHeadingWithDifferentContentDoNotCollide() {
+        KnowledgeRank.Candidate first = new KnowledgeRank.Candidate("a.md", "常见说明", "内容A", 0.85, 1);
+        KnowledgeRank.Candidate second = new KnowledgeRank.Candidate("a.md", "常见说明", "内容B", 0.80, 1);
+        List<KnowledgeRank.Candidate> ranked = KnowledgeRank.pickTopK(List.of(first, second), 1, 0.72, 5);
+        assertEquals(2, ranked.size());
+    }
+
+    @Test
+    void entityGroundingRejectsOutOfScopeVectorFalsePositivesAndTooShortQueries() {
+        KnowledgeRank.Candidate domesticReturn = new KnowledgeRank.Candidate(
+                "return-policy.md", "七天无理由退货", "已签收的商品自签收之日起7天内可申请退货。", 0.74, 0);
+        assertTrue(KnowledgeRank.pickTopK("退货政策里的海外仓怎么退", List.of(domesticReturn), 1, 0.70, 3).isEmpty());
+        assertTrue(KnowledgeRank.pickTopK("怎么退", List.of(domesticReturn), 1, 0.70, 3).isEmpty());
+
+        KnowledgeRank.Candidate overseasReturn = new KnowledgeRank.Candidate(
+                "overseas.md", "海外仓退货", "支持退回海外仓。", 0.74, 1);
+        assertEquals(1, KnowledgeRank.pickTopK("退货政策里的海外仓怎么退", List.of(overseasReturn), 1, 0.70, 3).size());
     }
 }

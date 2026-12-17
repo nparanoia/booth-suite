@@ -32,7 +32,11 @@ public class OrderMessageListener {
     @Autowired
     public OrderMessageListener(ObjectMapper objectMapper, OrderEventHandler orderEventHandler, TradeMetrics tradeMetrics) {
         this(objectMapper, orderEventHandler, tradeMetrics,
-                RetryTemplate.builder().maxAttempts(3).exponentialBackoff(200, 3.0, 2000).build());
+                RetryTemplate.builder()
+                        .maxAttempts(3)
+                        .exponentialBackoff(200, 3.0, 2000)
+                        .notRetryOn(BizException.class)
+                        .build());
     }
 
     OrderMessageListener(ObjectMapper objectMapper, OrderEventHandler orderEventHandler, TradeMetrics tradeMetrics,

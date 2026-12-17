@@ -160,6 +160,31 @@ class SeckillPlaceServiceTest {
         verify(reservationService).endPlacing("req-1");
     }
 
+    @Test
+    void compensateDeadLetterReleasesAndRevertsWhenOrderAbsent() {
+        stubValidContext();
+        when(seckillOrderMapper.selectOne(any())).thenReturn(null);
+        when(stockInnerClient.release(any())).thenReturn(Result.ok());
+
+        service.compensateDeadLetter(msg(), "系统繁忙，下单未完成，请重试");
+
+        verify(reservationService).markAborted("req-1", 20L);
+        verify(stockInnerClient).release(any());
+        verify(reservationService).revertRequest("req-1", 10L, 20L, 1);
+        verify(reservationService).fail("req-1", "系统繁忙，下单未完成，请重试");
+    }
+
+    @Test
+    void compensateDeadLetterMarksSuccessWhenOrderAlreadyCommitted() {
+        when(seckillOrderMapper.selectOne(any())).thenReturn(new SeckillOrder());
+
+        service.compensateDeadLetter(msg(), "系统繁忙，下单未完成，请重试");
+
+        verify(reservationService).succeed("req-1", "SK2026112801");
+        verify(stockInnerClient, never()).release(any());
+        verify(reservationService, never()).revertRequest(any(), any(Long.class), any(Long.class), any(Integer.class));
+    }
+
     private void stubValidContext() {
         when(reservationService.status("req-1")).thenReturn(SeckillReservationService.QUEUED);
         SeckillSku sku = new SeckillSku();

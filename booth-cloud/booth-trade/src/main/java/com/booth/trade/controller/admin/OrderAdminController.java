@@ -10,6 +10,7 @@ import com.booth.trade.service.OrderLifecycleService;
 import com.booth.trade.service.OrderQueryService;
 import com.booth.trade.service.PaymentService;
 import com.booth.trade.vo.OrderDetailVO;
+import com.booth.trade.vo.OrderStatsVO;
 import com.booth.trade.vo.OrderSummaryVO;
 import com.booth.trade.vo.PaymentRefundVO;
 import io.swagger.v3.oas.annotations.Operation;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -49,6 +51,13 @@ public class OrderAdminController {
     @GetMapping("/refund-required")
     public Result<List<PaymentRefundVO>> refundRequired() {
         return Result.ok(paymentService.listRefundRequired());
+    }
+
+    @Operation(summary = "订单汇总统计")
+    @RequiresPermission("trade:order:view")
+    @GetMapping("/stats")
+    public Result<OrderStatsVO> stats(@RequestParam(defaultValue = "7") int days) {
+        return Result.ok(orderQueryService.adminStats(days));
     }
 
     @Operation(summary = "订单详情")

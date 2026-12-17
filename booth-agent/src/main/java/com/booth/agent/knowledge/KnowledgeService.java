@@ -11,8 +11,11 @@ import javax.sql.DataSource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,8 +40,22 @@ public class KnowledgeService {
 
     @PostConstruct
     public void load() throws IOException {
+        try {
+            reload();
+        } catch (RuntimeException exception) {
+            if ("ngram".equals(embedder.name())) {
+                throw exception;
+            }
+            log.error("knowledge seed refresh failed on startup (embedder={}), service continues degraded until /app/ops/knowledge/reload: {}",
+                    embedder.name(), exception.getMessage());
+        }
+    }
+
+    public void reload() throws IOException {
         store.ensureSchema();
-        int chunks = 0;
+        int refreshedChunks = 0;
+        int skippedFiles = 0;
+        Map<String, String> existingHashes = store.findSourceHashes(embedder.name());
         Resource[] resources = new PathMatchingResourcePatternResolver()
                 .getResources("classpath:knowledge/*.md");
         // 只刷新 classpath 种子源，不 wipe 全表，保留 Ops 手工补库
@@ -46,15 +63,19 @@ public class KnowledgeService {
             String name = resource.getFilename() == null ? "unknown.md" : resource.getFilename();
             try (InputStream input = resource.getInputStream()) {
                 String content = new String(input.readAllBytes(), StandardCharsets.UTF_8);
-                List<MarkdownChunker.Chunk> parts = MarkdownChunker.split(name, content);
-                store.deleteSource(name, embedder.name());
-                for (KnowledgeStore.Row row : toRows(parts)) {
-                    store.insert(row);
+                String contentHash = sha256Hex(content);
+                if (contentHash.equals(existingHashes.get(name))) {
+                    skippedFiles++;
+                    continue;
                 }
-                chunks += parts.size();
+                List<MarkdownChunker.Chunk> parts = MarkdownChunker.split(name, content);
+                List<KnowledgeStore.Row> rows = toRows(parts, contentHash);
+                store.replaceSource(name, embedder.name(), rows);
+                refreshedChunks += rows.size();
             }
         }
-        log.info("knowledge seed refreshed chunks={} embedder={}", chunks, embedder.name());
+        log.info("knowledge seed sync refreshedChunks={} skippedFiles={} embedder={}",
+                refreshedChunks, skippedFiles, embedder.name());
     }
 
     public RetrievalResult retrieve(String question) {
@@ -68,13 +89,17 @@ public class KnowledgeService {
         for (KnowledgeStore.Row row : store.nearest(vector, emb, 8)) {
             merged.put(key(row), candidate(question, row, row.cosine()));
         }
-        for (String phrase : KnowledgeRank.phrases(question)) {
-            for (KnowledgeStore.Row row : store.containing(phrase, vector, emb)) {
-                merged.merge(key(row), candidate(question, row, row.cosine()),
-                        (left, right) -> left.cosine() >= right.cosine() ? left : right);
-            }
+        for (KnowledgeStore.Row row : store.trigramNearest(question, vector, emb, 8)) {
+            merged.merge(key(row), candidate(question, row, row.cosine()),
+                    (left, right) -> left.cosine() >= right.cosine() ? left : right);
+        }
+        List<String> phrases = KnowledgeRank.phrases(question);
+        for (KnowledgeStore.Row row : store.containingAny(phrases, vector, emb, 16)) {
+            merged.merge(key(row), candidate(question, row, row.cosine()),
+                    (left, right) -> left.cosine() >= right.cosine() ? left : right);
         }
         List<KnowledgeRank.Candidate> picked = KnowledgeRank.pickTopK(
+                question,
                 List.copyOf(merged.values()),
                 properties.agent().knowledgeMinScore(),
                 properties.agent().vectorMinScore(),
@@ -95,10 +120,10 @@ public class KnowledgeService {
 
     public void add(String source, String heading, String content, Instant validFrom, Instant validTo) {
         MarkdownChunker.Chunk chunk = new MarkdownChunker.Chunk(source, heading, content.trim());
-        float[] vector = embedder.embed(chunk.heading() + "\n" + chunk.content());
+        float[] vector = embedder.embed(chunk.textForEmbedding());
         store.insert(new KnowledgeStore.Row(
                 chunk.source(), chunk.heading(), chunk.content(), 0, NgramEmbedder.literal(vector),
-                embedder.name(), validFrom, validTo));
+                embedder.name(), sha256Hex(chunk.content()), validFrom, validTo));
     }
 
     public void removeSource(String source) {
@@ -113,14 +138,19 @@ public class KnowledgeService {
         return embedder.name();
     }
 
-    private List<KnowledgeStore.Row> toRows(List<MarkdownChunker.Chunk> chunks) {
-        List<KnowledgeStore.Row> rows = new ArrayList<>();
+    private List<KnowledgeStore.Row> toRows(List<MarkdownChunker.Chunk> chunks, String fileHash) {
+        if (chunks.isEmpty()) {
+            return List.of();
+        }
+        List<String> texts = chunks.stream().map(MarkdownChunker.Chunk::textForEmbedding).toList();
+        List<float[]> vectors = embedder.embedBatch(texts);
+        List<KnowledgeStore.Row> rows = new ArrayList<>(chunks.size());
         String emb = embedder.name();
-        for (MarkdownChunker.Chunk chunk : chunks) {
-            float[] vector = embedder.embed(chunk.heading() + "\n" + chunk.content());
+        for (int i = 0; i < chunks.size(); i++) {
+            MarkdownChunker.Chunk chunk = chunks.get(i);
             rows.add(new KnowledgeStore.Row(
-                    chunk.source(), chunk.heading(), chunk.content(), 0, NgramEmbedder.literal(vector),
-                    emb, null, null));
+                    chunk.source(), chunk.heading(), chunk.content(), 0, NgramEmbedder.literal(vectors.get(i)),
+                    emb, fileHash, null, null));
         }
         return rows;
     }
@@ -135,7 +165,17 @@ public class KnowledgeService {
     }
 
     private static String key(KnowledgeStore.Row row) {
-        return row.source() + "\n" + row.heading();
+        return row.source() + "\0" + row.heading() + "\0" + KnowledgeRank.contentDigest(row.content());
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest((value == null ? "" : value).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 
     public record Hit(String source, String heading, String content, double score) {

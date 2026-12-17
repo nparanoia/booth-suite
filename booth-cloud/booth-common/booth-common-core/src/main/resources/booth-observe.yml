@@ -12,6 +12,14 @@ management:
   endpoint:
     health:
       show-details: never
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
   tracing:
     sampling:
       probability: ${TRACING_SAMPLE_PROBABILITY:1.0}

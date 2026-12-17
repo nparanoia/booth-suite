@@ -9,6 +9,8 @@ import com.booth.agent.confirm.ConfirmService;
 import com.booth.agent.confirm.ConfirmTicket;
 import com.booth.agent.store.StoreApi;
 import com.booth.agent.write.WriteActionType;
+import com.booth.agent.write.WriteCircuitState;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -20,12 +22,17 @@ public class PrepareCancelTool implements AgentTool {
 
     private final StoreApi storeApi;
     private final ConfirmService confirmService;
-    private final BoothAgentProperties properties;
+    private final WriteCircuitState circuitState;
 
     public PrepareCancelTool(StoreApi storeApi, ConfirmService confirmService, BoothAgentProperties properties) {
+        this(storeApi, confirmService, new WriteCircuitState(properties));
+    }
+
+    @Autowired
+    public PrepareCancelTool(StoreApi storeApi, ConfirmService confirmService, WriteCircuitState circuitState) {
         this.storeApi = storeApi;
         this.confirmService = confirmService;
-        this.properties = properties;
+        this.circuitState = circuitState;
     }
 
     @Override
@@ -65,7 +72,7 @@ public class PrepareCancelTool implements AgentTool {
 
     @Override
     public ToolResult execute(ToolContext context, Map<String, Object> args) {
-        if (properties.agent().governance().writeCircuitOpen()) {
+        if (circuitState.isOpen()) {
             throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 50301,
                     "写操作暂时关闭（熔断），请稍后再试或致电店主");
         }
@@ -79,7 +86,7 @@ public class PrepareCancelTool implements AgentTool {
                     "只有待付款订单可以取消，当前状态：" + OrderJson.statusLabel(data.get("status")) + "。");
         }
         ConfirmTicket ticket = confirmService.create(
-                context.memberToken(),
+                context.memberKey(),
                 WriteActionType.CANCEL_ORDER.name(),
                 orderSn,
                 null,

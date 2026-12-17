@@ -49,7 +49,12 @@ public class ChatOrchestrator {
     }
 
     public ChatResponse chat(String bearerToken, ChatRequest request, ChatRun run, ChatListener listener) {
+        return chat(bearerToken, Tokens.bearer(bearerToken), request, run, listener);
+    }
+
+    public ChatResponse chat(String bearerToken, String memberKey, ChatRequest request, ChatRun run, ChatListener listener) {
         String token = Tokens.bearer(bearerToken);
+        String resolvedKey = memberKey == null || memberKey.isBlank() ? token : memberKey;
         if (request == null || (!request.hasUserMessage() && !request.hasContextOrderSn())) {
             throw new ApiException(400, 40000, "请输入消息，或从订单页进入以关联订单");
         }
@@ -62,37 +67,37 @@ public class ChatOrchestrator {
 
         if (request.hasContextOrderSn() && !request.hasUserMessage()) {
             ChatResponse opened = entryOrderBinder.bindAndOpen(
-                    token, conversationId, request.contextOrderSn(), request.contextHint());
-            return publish(token, conversationId, EntryOrderBinder.BOOTSTRAP_USER_TEXT, active, sink, opened, started);
+                    token, resolvedKey, conversationId, request.contextOrderSn(), request.contextHint());
+            return publish(resolvedKey, conversationId, EntryOrderBinder.BOOTSTRAP_USER_TEXT, active, sink, opened, started);
         }
 
         if (request.hasContextOrderSn()) {
-            ChatResponse denied = entryOrderBinder.bindOnly(token, conversationId, request.contextOrderSn());
+            ChatResponse denied = entryOrderBinder.bindOnly(token, resolvedKey, conversationId, request.contextOrderSn());
             if (denied != null) {
-                return publish(token, conversationId, request.message(), active, sink, denied, started);
+                return publish(resolvedKey, conversationId, request.message(), active, sink, denied, started);
             }
         }
 
-        ConversationMemory memory = sessionService.load(token, conversationId);
+        ConversationMemory memory = sessionService.load(resolvedKey, conversationId);
         if (TurnResolver.returnFollowUp(request.message()) || TurnResolver.looksLikeTextConfirm(request.message())) {
-            ChatResponse replay = sessionService.replayPending(token, memory);
+            ChatResponse replay = sessionService.replayPending(resolvedKey, memory);
             if (replay != null) {
-                return publish(token, conversationId, request.message(), active, sink, replay, started);
+                return publish(resolvedKey, conversationId, request.message(), active, sink, replay, started);
             }
         }
         ChatResponse response;
         if (!properties.modelEnabled()) {
-            response = rules.chat(token, request, conversationId, active, sink);
+            response = rules.chat(token, resolvedKey, request, conversationId, active, sink);
         } else {
             try {
-                response = llmToolLoop.chat(token, request, conversationId, active, sink);
+                response = llmToolLoop.chat(token, resolvedKey, request, conversationId, active, sink);
             } catch (LlmUnavailableException | UseRuleFallback exception) {
                 if (exception instanceof LlmUnavailableException unavailable && unavailable.partialStreamed()) {
                     log.warn("流式生成中途失败且已推送部分内容，终止本次流: {}", exception.getMessage());
                     throw new ApiException(502, 50201, "大模型连接中断，请重新发送");
                 }
                 log.warn("改走规则分流: {}", exception.getMessage());
-                ChatResponse fallback = rules.chat(token, request, conversationId, active, sink);
+                ChatResponse fallback = rules.chat(token, resolvedKey, request, conversationId, active, sink);
                 Map<String, Object> debug = new LinkedHashMap<>(fallback.debug());
                 debug.put("llmFallback", true);
                 debug.put("llmFallbackReason", exception.getMessage());
@@ -100,15 +105,23 @@ public class ChatOrchestrator {
                         fallback.confirm(), fallback.sources(), debug);
             }
         }
-        return publish(token, conversationId, request.message(), active, sink, response, started);
+        return publish(resolvedKey, conversationId, request.message(), active, sink, response, started);
     }
 
     public ChatResponse confirm(String bearerToken, ConfirmRequest request) {
         return writeActionService.confirm(bearerToken, request.ticketId());
     }
 
+    public ChatResponse confirm(String bearerToken, String memberKey, ConfirmRequest request) {
+        return writeActionService.confirm(bearerToken, memberKey, request.ticketId());
+    }
+
     public ChatResponse discardConfirm(String bearerToken, ConfirmRequest request) {
         return writeActionService.discard(bearerToken, request.ticketId());
+    }
+
+    public ChatResponse discardConfirm(String bearerToken, String memberKey, ConfirmRequest request) {
+        return writeActionService.discard(bearerToken, memberKey, request.ticketId());
     }
 
     private ChatResponse publish(String token, String conversationId, String userText, ChatRun run,

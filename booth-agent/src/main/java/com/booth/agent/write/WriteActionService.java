@@ -17,6 +17,7 @@ import com.booth.agent.store.StoreApi;
 import com.booth.agent.tool.OrderJson;
 import com.booth.agent.trace.TraceService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -28,7 +29,7 @@ import java.util.Optional;
 
 /**
  * 写操作唯一执行入口：只认确认卡 {@link #confirm}，绝不由对话直调。
- * 基于一次性 ticketId + 部分唯一索引保证幂等，超时标 NEED_RECONCILE 后由同票重试先查证再决定是否重放。
+ * 基于一次性 ticketId + 部分唯一索引保证幂等，超时/服务不可用标 NEED_RECONCILE 后由同票重试先查证再决定是否重放。
  */
 @Slf4j
 @Service
@@ -42,7 +43,7 @@ public class WriteActionService {
     private final StoreApi storeApi;
     private final SessionService sessionService;
     private final TraceService traceService;
-    private final BoothAgentProperties properties;
+    private final WriteCircuitState circuitState;
     private final ObjectMapper objectMapper;
 
     public WriteActionService(ConfirmService confirmService,
@@ -52,40 +53,60 @@ public class WriteActionService {
                               TraceService traceService,
                               BoothAgentProperties properties,
                               ObjectMapper objectMapper) {
+        this(confirmService, repository, storeApi, sessionService, traceService,
+                new WriteCircuitState(properties), objectMapper);
+    }
+
+    @Autowired
+    public WriteActionService(ConfirmService confirmService,
+                              WriteActionRepository repository,
+                              StoreApi storeApi,
+                              SessionService sessionService,
+                              TraceService traceService,
+                              WriteCircuitState circuitState,
+                              ObjectMapper objectMapper) {
         this.confirmService = confirmService;
         this.repository = repository;
         this.storeApi = storeApi;
         this.sessionService = sessionService;
         this.traceService = traceService;
-        this.properties = properties;
+        this.circuitState = circuitState;
         this.objectMapper = objectMapper;
     }
 
     public ChatResponse confirm(String bearerToken, String ticketId) {
-        if (properties.agent().governance().writeCircuitOpen()) {
-            throw new ApiException(503, 50301, "写操作暂时关闭（熔断），请稍后再试或致电店主");
-        }
+        return confirm(bearerToken, Tokens.bearer(bearerToken), ticketId);
+    }
+
+    public ChatResponse confirm(String bearerToken, String memberKey, String ticketId) {
         String token = Tokens.bearer(bearerToken);
-        String memberHash = Tokens.fingerprint(token);
+        String resolvedKey = StringUtils.hasText(memberKey) ? memberKey : token;
+        String memberHash = Tokens.identityHash(resolvedKey);
         long started = System.nanoTime();
 
         Optional<WriteActionRecord> existing = repository.findByTicketId(ticketId);
+        if (existing.isPresent() && existing.get().status() == WriteActionStatus.SUCCESS) {
+            return handleExistingRow(token, resolvedKey, memberHash, existing.get(), started);
+        }
+        if (circuitState.isOpen()) {
+            throw new ApiException(503, 50301, "写操作暂时关闭（熔断），请稍后再试或致电店主");
+        }
         if (existing.isPresent()) {
-            return handleExistingRow(token, memberHash, existing.get(), started);
+            return handleExistingRow(token, resolvedKey, memberHash, existing.get(), started);
         }
 
         ConfirmTicket ticket;
         try {
-            ticket = confirmService.consume(token, ticketId);
+            ticket = confirmService.require(resolvedKey, ticketId);
         } catch (ApiException exception) {
             Optional<WriteActionRecord> raced = repository.findByTicketId(ticketId);
             if (raced.isPresent()) {
-                return handleExistingRow(token, memberHash, raced.get(), started);
+                return handleExistingRow(token, resolvedKey, memberHash, raced.get(), started);
             }
             log.info("confirm audit ticketId={} success=false code={} message={}",
                     ticketId, exception.getCode(), exception.getMessage());
-            sessionService.recordAudit(token, ticketId, null, false, exception.getCode(), null, exception.getMessage());
-            traceService.recordConfirm(token, conversationOf(ticketId), "ticketId=" + ticketId,
+            sessionService.recordAudit(resolvedKey, ticketId, null, false, exception.getCode(), null, exception.getMessage());
+            traceService.recordConfirm(resolvedKey, conversationOf(ticketId), "ticketId=" + ticketId,
                     false, String.valueOf(exception.getCode()), started);
             throw exception;
         }
@@ -103,19 +124,25 @@ public class WriteActionService {
         } catch (DuplicateKeyException duplicate) {
             Optional<WriteActionRecord> raced = repository.findByTicketId(ticket.ticketId());
             if (raced.isPresent()) {
-                return handleExistingRow(token, memberHash, raced.get(), started);
+                return handleExistingRow(token, resolvedKey, memberHash, raced.get(), started);
             }
             throw new ApiException(409, 40901, "该订单有同类型操作正在处理或待核对，请稍后再试");
         }
 
+        confirmService.deleteAfterAccepted(ticket);
         WriteCommand command = WriteCommand.fromTicket(ticket, fingerprint);
-        return executeWrite(token, command, row, started);
+        return executeWrite(token, resolvedKey, command, row, started);
     }
 
     public ChatResponse discard(String bearerToken, String ticketId) {
+        return discard(bearerToken, Tokens.bearer(bearerToken), ticketId);
+    }
+
+    public ChatResponse discard(String bearerToken, String memberKey, String ticketId) {
         String token = Tokens.bearer(bearerToken);
-        Optional<ConfirmTicket> discarded = confirmService.discard(token, ticketId);
-        discarded.ifPresent(ticket -> sessionService.clearPending(token, ticket.conversationId()));
+        String resolvedKey = StringUtils.hasText(memberKey) ? memberKey : token;
+        Optional<ConfirmTicket> discarded = confirmService.discard(resolvedKey, ticketId);
+        discarded.ifPresent(ticket -> sessionService.clearPending(resolvedKey, ticket.conversationId()));
         Map<String, Object> debug = new LinkedHashMap<>();
         debug.put("discarded", discarded.isPresent());
         debug.put("ticketId", ticketId == null ? "" : ticketId);
@@ -134,7 +161,8 @@ public class WriteActionService {
         return repository.countNeedReconcile();
     }
 
-    private ChatResponse handleExistingRow(String token, String memberHash, WriteActionRecord row, long started) {
+    private ChatResponse handleExistingRow(String token, String memberKey, String memberHash,
+                                           WriteActionRecord row, long started) {
         if (!row.memberHash().equals(memberHash)) {
             throw new ApiException(403, 40301, "确认单与当前登录不一致");
         }
@@ -145,11 +173,11 @@ public class WriteActionService {
                 String err = StringUtils.hasText(row.lastError()) ? row.lastError() : "商城拒绝";
                 throw new ApiException(400, 40004, "该确认单已处理失败：" + err + "，请重新发起");
             }
-            case NEED_RECONCILE -> reconcileAndRetry(token, row, started);
+            case NEED_RECONCILE -> reconcileAndRetry(token, memberKey, row, started);
         };
     }
 
-    private ChatResponse reconcileAndRetry(String token, WriteActionRecord row, long started) {
+    private ChatResponse reconcileAndRetry(String token, String memberKey, WriteActionRecord row, long started) {
         if (!repository.claimForReconcile(row.id())) {
             throw new ApiException(409, 40901, "该操作正在核对中，请稍候");
         }
@@ -164,24 +192,20 @@ public class WriteActionService {
         try {
             appliedRef = probeStoreApplied(token, command, payload);
         } catch (ToolExecutionException exception) {
-            if (exception.kind() == ToolErrorKind.TIMEOUT) {
-                repository.markFailed(row.id(), "核对状态超时，请稍后再试", true);
-                traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
-                        false, "50401", started);
-                throw new ApiException(502, 50401, "核对商城状态超时，请稍后重试确认");
-            }
-            repository.markFailed(row.id(), exception.getMessage(), false);
-            sessionService.recordAudit(token, row.ticketId(), command.asTicket(), false, exception.code(), null,
-                    exception.getMessage());
-            sessionService.clearPending(token, row.conversationId());
-            traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
+            String err = exception.kind() == ToolErrorKind.TIMEOUT || exception.kind() == ToolErrorKind.UNAVAILABLE
+                    ? "核对状态暂不可用，请稍后再试"
+                    : exception.getMessage();
+            repository.releaseBackToReconcile(row.id(), err);
+            traceService.recordConfirm(memberKey, row.conversationId(), argumentSummary(type, row.orderSn()),
                     false, String.valueOf(exception.code()), started);
+            if (exception.kind() == ToolErrorKind.TIMEOUT || exception.kind() == ToolErrorKind.UNAVAILABLE) {
+                throw new ApiException(502, 50401, "核对商城状态超时或服务暂不可用，请稍后重试确认");
+            }
             throw mapToApiException(exception);
         } catch (RuntimeException exception) {
             String err = safeError("核对状态异常", exception);
-            repository.markFailed(row.id(), err, true);
-            sessionService.recordAudit(token, row.ticketId(), command.asTicket(), false, 50202, null, err);
-            traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
+            repository.releaseBackToReconcile(row.id(), err);
+            traceService.recordConfirm(memberKey, row.conversationId(), argumentSummary(type, row.orderSn()),
                     false, "50202", started);
             throw new ApiException(502, 50202, "核对商城状态异常，请稍后重试或联系客服处理");
         }
@@ -189,11 +213,11 @@ public class WriteActionService {
             String resultRef = appliedRef.get();
             repository.markSuccess(row.id(), resultRef);
             log.info("write reconcile hit action={} member={} orderSn={} ticketId={} resultRef={}",
-                    type, Tokens.fingerprint(token), row.orderSn(), row.ticketId(), resultRef);
-            sessionService.recordAudit(token, row.ticketId(), command.asTicket(), true, 0, resultRef,
+                    type, Tokens.identityHash(memberKey), row.orderSn(), row.ticketId(), resultRef);
+            sessionService.recordAudit(memberKey, row.ticketId(), command.asTicket(), true, 0, resultRef,
                     auditMessage(type));
-            sessionService.clearPending(token, row.conversationId());
-            traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
+            sessionService.clearPending(memberKey, row.conversationId());
+            traceService.recordConfirm(memberKey, row.conversationId(), argumentSummary(type, row.orderSn()),
                     true, null, started);
             return successResponse(type, row.orderSn(), row.orderItemId(), payload, resultRef, row.id(),
                     false, true, null);
@@ -202,14 +226,14 @@ public class WriteActionService {
         if (row.attempts() >= row.maxAttempts()) {
             String msg = "超过最大重试次数，请刷新订单状态确认";
             repository.markFailed(row.id(), msg, false);
-            sessionService.recordAudit(token, row.ticketId(), command.asTicket(), false, 50402, null, msg);
-            sessionService.clearPending(token, row.conversationId());
-            traceService.recordConfirm(token, row.conversationId(), argumentSummary(type, row.orderSn()),
+            sessionService.recordAudit(memberKey, row.ticketId(), command.asTicket(), false, 50402, null, msg);
+            sessionService.clearPending(memberKey, row.conversationId());
+            traceService.recordConfirm(memberKey, row.conversationId(), argumentSummary(type, row.orderSn()),
                     false, "50402", started);
             throw new ApiException(502, 50402, msg);
         }
 
-        return executeWrite(token, command, row, started);
+        return executeWrite(token, memberKey, command, row, started);
     }
 
     private Optional<String> probeStoreApplied(String token, WriteCommand command, WritePayload payload) {
@@ -231,7 +255,8 @@ public class WriteActionService {
         };
     }
 
-    private ChatResponse executeWrite(String token, WriteCommand command, WriteActionRecord row, long started) {
+    private ChatResponse executeWrite(String token, String memberKey, WriteCommand command,
+                                      WriteActionRecord row, long started) {
         WriteActionType type = command.type();
         String resultRef;
         String customReply = null;
@@ -265,34 +290,38 @@ public class WriteActionService {
                 throw ToolExecutionException.ready(ToolErrorKind.PARAM, 40003, "不支持的写动作");
             }
         } catch (ToolExecutionException exception) {
-            boolean needReconcile = exception.kind() == ToolErrorKind.TIMEOUT;
+            boolean needReconcile = isUncertain(exception);
             repository.markFailed(row.id(), exception.getMessage(), needReconcile);
             log.info("write audit action={} member={} orderSn={} ticketId={} success=false code={} needReconcile={} message={}",
-                    type, Tokens.fingerprint(token), command.orderSn(), command.ticketId(),
+                    type, Tokens.identityHash(memberKey), command.orderSn(), command.ticketId(),
                     exception.code(), needReconcile, exception.getMessage());
-            sessionService.recordAudit(token, command.ticketId(), command.asTicket(), false, exception.code(), null,
+            sessionService.recordAudit(memberKey, command.ticketId(), command.asTicket(), false, exception.code(), null,
                     exception.getMessage());
             if (!needReconcile) {
-                sessionService.clearPending(token, command.conversationId());
+                sessionService.clearPending(memberKey, command.conversationId());
             }
-            traceService.recordConfirm(token, command.conversationId(), argumentSummary(type, command.orderSn()),
+            traceService.recordConfirm(memberKey, command.conversationId(), argumentSummary(type, command.orderSn()),
                     false, String.valueOf(exception.code()), started);
             if (needReconcile) {
                 throw new ApiException(502, exception.code(),
-                        type.verb() + "响应超时，请稍后点击确认卡重试（系统会先核对商城状态，不会重复建单）");
+                        type.verb() + "响应超时或服务暂不可用，请稍后点击确认卡重试（系统会先核对商城状态，不会重复建单）");
             }
             throw mapToApiException(exception);
         } catch (RuntimeException exception) {
             String err = safeError("执行异常", exception);
             repository.markFailed(row.id(), err, true);
             log.warn("write unexpected failure action={} member={} orderSn={} ticketId={} message={}",
-                    type, Tokens.fingerprint(token), command.orderSn(), command.ticketId(), err, exception);
-            sessionService.recordAudit(token, command.ticketId(), command.asTicket(), false, 50202, null, err);
-            traceService.recordConfirm(token, command.conversationId(), argumentSummary(type, command.orderSn()),
+                    type, Tokens.identityHash(memberKey), command.orderSn(), command.ticketId(), err, exception);
+            sessionService.recordAudit(memberKey, command.ticketId(), command.asTicket(), false, 50202, null, err);
+            traceService.recordConfirm(memberKey, command.conversationId(), argumentSummary(type, command.orderSn()),
                     false, "50202", started);
             throw new ApiException(502, 50202, type.verb() + "处理异常，请稍后点击确认卡重试核对");
         }
-        return completeSuccess(token, command, row, resultRef, customReply, started);
+        return completeSuccess(memberKey, command, row, resultRef, customReply, started);
+    }
+
+    private static boolean isUncertain(ToolExecutionException exception) {
+        return exception.kind() == ToolErrorKind.TIMEOUT || exception.kind() == ToolErrorKind.UNAVAILABLE;
     }
 
     private static String safeError(String prefix, RuntimeException exception) {
@@ -300,16 +329,16 @@ public class WriteActionService {
         return StringUtils.hasText(msg) ? prefix + ": " + msg : prefix + ": " + exception.getClass().getSimpleName();
     }
 
-    private ChatResponse completeSuccess(String token, WriteCommand command, WriteActionRecord row,
+    private ChatResponse completeSuccess(String memberKey, WriteCommand command, WriteActionRecord row,
                                          String resultRef, String customReply, long started) {
         WriteActionType type = command.type();
         repository.markSuccess(row.id(), resultRef);
         log.info("write audit action={} member={} orderSn={} ticketId={} success=true resultRef={}",
-                type, Tokens.fingerprint(token), command.orderSn(), command.ticketId(), resultRef);
-        sessionService.recordAudit(token, command.ticketId(), command.asTicket(), true, 0, resultRef,
+                type, Tokens.identityHash(memberKey), command.orderSn(), command.ticketId(), resultRef);
+        sessionService.recordAudit(memberKey, command.ticketId(), command.asTicket(), true, 0, resultRef,
                 auditMessage(type));
-        sessionService.clearPending(token, command.conversationId());
-        traceService.recordConfirm(token, command.conversationId(), argumentSummary(type, command.orderSn()),
+        sessionService.clearPending(memberKey, command.conversationId());
+        traceService.recordConfirm(memberKey, command.conversationId(), argumentSummary(type, command.orderSn()),
                 true, null, started);
         WritePayload payload = new WritePayload(command.reason(), command.description());
         return successResponse(type, command.orderSn(), command.orderItemId(), payload, resultRef, row.id(),

@@ -54,14 +54,15 @@ export interface CategoryTree {
 
 export interface ProductListItem {
   id: number
-  productSn: string
+  productSn?: string
   name: string
+  highlightName?: string | null
   subTitle: string | null
   pic: string | null
   price: number
-  originalPrice: number | null
+  originalPrice?: number | null
   sale: number
-  publishStatus: string
+  publishStatus?: string
   brandName: string | null
   categoryName: string | null
 }
@@ -130,10 +131,19 @@ export interface OrderItem {
   realAmount: number | null
 }
 
+export interface CouponCandidate {
+  memberCouponId: number
+  couponId: number
+  name: string
+  amount: number
+  minPoint: number
+  usable: boolean
+}
+
 export interface OrderConfirm {
   submitToken: string
   items: OrderItem[]
-  coupons: unknown[]
+  coupons: CouponCandidate[]
   integration: number
   maxUseIntegration: number
   goodsAmount: number
@@ -157,8 +167,12 @@ export interface OrderDetail {
   totalAmount: number
   freightAmount: number
   couponAmount: number
+  integrationAmount?: number
   payAmount: number
+  useIntegration?: number
+  rewardIntegration?: number
   paymentStatus: string
+  paymentTime?: string | null
   receiverName: string
   receiverPhone: string
   receiverProvince: string
@@ -168,8 +182,134 @@ export interface OrderDetail {
   note: string | null
   deliveryCompany: string | null
   deliverySn: string | null
+  deliveryTime?: string | null
+  receiveTime?: string | null
+  closeTime?: string | null
+  closeReason?: string | null
   createTime: string
   items: OrderItem[]
+}
+
+export interface ReturnApplyItem {
+  id: number
+  orderSn: string
+  orderItemId: number
+  returnQuantity: number
+  returnAmount: number
+  reason: string
+  description: string | null
+  status: string
+  handleNote: string | null
+  createTime: string
+}
+
+export interface DailyOrderStat {
+  date: string
+  orderCount: number
+  paidAmount: number
+}
+
+export interface OrderStats {
+  totalCount: number
+  statusCounts: Record<string, number>
+  paidAmount: number
+  daily: DailyOrderStat[]
+}
+
+export interface BrandItem {
+  id: number
+  name: string
+  firstLetter: string | null
+  logo: string | null
+  story: string | null
+  sort: number | null
+  showStatus: boolean | null
+}
+
+export interface AdminCouponItem {
+  id: number
+  name: string
+  amount: number
+  minPoint: number
+  useType: number
+  totalCount: number
+  remainCount: number
+  perLimit: number
+  receiveStartTime: string
+  receiveEndTime: string
+  useStartTime: string
+  useEndTime: string
+  status: 'DRAFT' | 'RELEASED' | 'OFFLINE' | string
+  note: string | null
+}
+
+export interface SeckillActivityItem {
+  id: number
+  title: string
+  startDate: string
+  endDate: string
+  status: 'DRAFT' | 'RELEASED' | 'OFFLINE' | string
+}
+
+export interface SeckillSessionAdminItem {
+  id: number
+  name: string
+  startTime: string
+  endTime: string
+  status: boolean | null
+}
+
+export interface SeckillSkuAdminItem {
+  id: number
+  activityId: number
+  sessionId: number
+  productId: number
+  skuId: number
+  productName: string
+  productPic: string | null
+  seckillPrice: number
+  seckillStock: number
+  seckillStockInitial: number
+  perLimit: number
+  sort: number | null
+}
+
+export interface SeckillReconcileResult {
+  redisSold: number
+  dbSold: number
+  dbReserved: number
+  openOrderQuantity: number
+  matched: boolean
+  repaired: boolean
+  repairActions: string[]
+}
+
+export interface AdminUserItem {
+  id: number
+  username: string
+  nickname: string | null
+  email: string | null
+  status: 'ENABLED' | 'DISABLED'
+  lastLoginTime: string | null
+  createTime: string
+  roleIds: number[]
+}
+
+export interface RoleItem {
+  id: number
+  code: string
+  name: string
+  description: string | null
+  status: 'ENABLED' | 'DISABLED'
+  sort: number | null
+}
+
+export interface PermissionNode {
+  id: number
+  code: string
+  name: string
+  type: number | null
+  children: PermissionNode[]
 }
 
 export interface PaymentRefundItem {

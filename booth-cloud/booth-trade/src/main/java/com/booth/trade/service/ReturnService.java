@@ -77,12 +77,12 @@ public class ReturnService {
         transit(id, ReturnStatus.PENDING, ReturnStatus.REJECTED, adminId, request == null ? null : request.note(), true);
     }
 
-    @Transactional(rollbackFor = Exception.class)
     public void receive(Long id, Long adminId, HandleNoteRequest request) {
         OrderReturnApply apply = returnApplyMapper.selectById(id);
         BizException.throwIf(apply == null, TradeErrorCode.RETURN_NOT_FOUND);
+        BizException.throwIf(apply.getStatus() != ReturnStatus.RETURNING, TradeErrorCode.RETURN_STATUS_CHANGED);
+        paymentService.refundForReturn(apply.getOrderSn(), apply.getId(), apply.getReturnAmount(), adminId);
         transit(id, ReturnStatus.RETURNING, ReturnStatus.COMPLETED, adminId, request == null ? null : request.note(), false);
-        paymentService.refundForReturn(apply.getOrderSn(), apply.getId(), apply.getReturnAmount());
     }
 
     private void transit(Long id, ReturnStatus from, ReturnStatus to, Long adminId, String note, boolean handle) {

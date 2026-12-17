@@ -34,4 +34,25 @@ class IntentRouterGuardTest {
         assertEquals(IntentType.AFTER_SALE, router.route("给订单 " + ORDER + " 申请退货").type());
         assertEquals(IntentType.CHANGE_ADDRESS, router.route("把订单 " + ORDER + " 地址改成 北京市朝阳区测试路88号").type());
     }
+
+    @Test
+    void politeCommandsAndCrossClauseCommandsAreNotBlocked() {
+        assertEquals(IntentType.CANCEL_ORDER, router.route("可以帮我取消订单 " + ORDER + " 吗").type());
+        assertEquals(IntentType.CANCEL_ORDER, router.route("物流怎么不动了，帮我取消订单 " + ORDER).type());
+        assertEquals(IntentType.AFTER_SALE, router.route("发错货了，我要申请退货").type());
+        assertEquals(IntentType.POLICY, router.route("商品破损怎么处理").type());
+    }
+
+    @Test
+    void splitAndPostNegationsAreStillBlocked() {
+        assertEquals(IntentType.ORDER_QUERY, router.route("别给我把订单 " + ORDER + " 取消了").type());
+        assertEquals(IntentType.CHITCHAT, router.route("取消订单先算了").type());
+    }
+
+    @Test
+    void naturalPolicyQuestionsRouteToPolicyIntent() {
+        assertEquals(IntentType.POLICY, router.route("7天无理由退货怎么算").type());
+        assertEquals(IntentType.POLICY, router.route("寄回商品自己先出的邮费后面会报销吗").type());
+        assertEquals(IntentType.POLICY, router.route("刚买完过两天降价了能退差额吗").type());
+    }
 }

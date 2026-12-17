@@ -70,6 +70,61 @@ public class QueryOrderTool implements AgentTool {
         } else {
             reply.append("暂无物流单号（可能尚未发货）。");
         }
+        String receiveTime = OrderJson.text(data, "receiveTime");
+        if (StringUtils.hasText(receiveTime)) {
+            reply.append("签收时间：").append(receiveTime).append("。");
+        }
+        JsonNode items = data.get("items");
+        if (items != null && items.isArray() && !items.isEmpty()) {
+            reply.append("\n商品明细：");
+            int index = 1;
+            for (JsonNode item : items) {
+                reply.append('\n').append(index++).append(". ");
+                if (item.path("id").isNumber()) {
+                    reply.append("明细编号 ").append(item.path("id").asLong());
+                }
+                String productName = OrderJson.text(item, "productName");
+                if (StringUtils.hasText(productName)) {
+                    reply.append(item.path("id").isNumber() ? " · " : "").append(productName);
+                }
+                String specs = formatSpecs(item.get("specs"));
+                if (StringUtils.hasText(specs)) {
+                    reply.append("[").append(specs).append("]");
+                }
+                String qty = OrderJson.text(item, "quantity");
+                if (StringUtils.hasText(qty)) {
+                    reply.append(" ×").append(qty);
+                }
+                String amount = OrderJson.text(item, "realAmount");
+                if (amount == null) {
+                    amount = OrderJson.text(item, "price");
+                }
+                if (StringUtils.hasText(amount)) {
+                    reply.append("（").append(amount).append(" 元）");
+                }
+            }
+        }
         return new ToolResult(reply.toString(), null, List.of());
+    }
+
+    private static String formatSpecs(JsonNode specs) {
+        if (specs == null || !specs.isArray() || specs.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (JsonNode spec : specs) {
+            String name = OrderJson.text(spec, "name");
+            String value = OrderJson.text(spec, "value");
+            if (StringUtils.hasText(value)) {
+                if (!sb.isEmpty()) {
+                    sb.append("/");
+                }
+                if (StringUtils.hasText(name)) {
+                    sb.append(name).append(":");
+                }
+                sb.append(value);
+            }
+        }
+        return sb.isEmpty() ? null : sb.toString();
     }
 }

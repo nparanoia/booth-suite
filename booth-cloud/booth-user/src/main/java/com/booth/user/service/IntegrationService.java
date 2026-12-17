@@ -45,6 +45,7 @@ public class IntegrationService {
     public void refund(Long memberId, String bizNo, int amount) {
         lock(memberId);
         if (exists(ORDER_REFUND, bizNo)) {
+            markDeductReconciled(bizNo);
             return;
         }
         if (!exists(ORDER_DEDUCT, bizNo)) {
@@ -52,6 +53,7 @@ public class IntegrationService {
             return;
         }
         change(memberId, ORDER_REFUND, bizNo, amount);
+        markDeductReconciled(bizNo);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -98,12 +100,21 @@ public class IntegrationService {
         row.setBizType(bizType);
         row.setBizNo(bizNo);
         row.setNote(note);
+        row.setReconciled(!ORDER_DEDUCT.equals(bizType));
         try {
             logMapper.insert(row);
             return true;
         } catch (DuplicateKeyException e) {
             return false;
         }
+    }
+
+    private void markDeductReconciled(String bizNo) {
+        logMapper.update(null, Wrappers.<MemberIntegrationLog>lambdaUpdate()
+                .set(MemberIntegrationLog::getReconciled, true)
+                .eq(MemberIntegrationLog::getBizType, ORDER_DEDUCT)
+                .eq(MemberIntegrationLog::getBizNo, bizNo)
+                .eq(MemberIntegrationLog::getReconciled, false));
     }
 
     private boolean exists(String bizType, String bizNo) {

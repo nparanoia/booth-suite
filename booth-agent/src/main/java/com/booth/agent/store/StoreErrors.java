@@ -44,6 +44,9 @@ final class StoreErrors {
             return ToolExecutionException.booth(ToolErrorKind.TIMEOUT, status, "商城响应超时");
         }
         String body = exception.getResponseBodyAsString(StandardCharsets.UTF_8);
+        if (status >= 500) {
+            return ToolExecutionException.booth(ToolErrorKind.UNAVAILABLE, status, messageOf(body));
+        }
         return ToolExecutionException.booth(ToolErrorKind.REJECTED, status, messageOf(body));
     }
 
@@ -51,7 +54,7 @@ final class StoreErrors {
         if (timeout(exception)) {
             return ToolExecutionException.booth(ToolErrorKind.TIMEOUT, 504, "商城响应超时");
         }
-        return ToolExecutionException.booth(ToolErrorKind.REJECTED, 502, "商城暂时不可用");
+        return ToolExecutionException.booth(ToolErrorKind.UNAVAILABLE, 502, "商城暂时不可用");
     }
 
     static boolean timeout(Throwable error) {

@@ -28,4 +28,16 @@ public final class Tokens {
         }
         return DigestUtils.md5DigestAsHex(token.getBytes(StandardCharsets.UTF_8));
     }
+
+    /** 优先使用网关验证后的稳定会员键（m:<memberId>），兼容单测直接传原始令牌。 */
+    public static String identityHash(String tokenOrKey) {
+        if (!StringUtils.hasText(tokenOrKey)) {
+            return "-";
+        }
+        String trimmed = tokenOrKey.trim();
+        if (trimmed.startsWith("m:")) {
+            return trimmed;
+        }
+        return fingerprint(trimmed);
+    }
 }

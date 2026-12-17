@@ -98,15 +98,20 @@ public class AlipayGateway implements PaymentGateway {
                 "refund_reason", reason == null ? "原路退款" : reason)));
         try {
             AlipayTradeRefundResponse response = client.execute(request);
-            if (response == null || !response.isSuccess()) {
-                String msg = response == null ? "空响应" : response.getSubMsg();
+            if (response == null) {
+                log.warn("支付宝退款空响应，结果未明，orderSn={}，outRequestNo={}", orderSn, outRequestNo);
+                throw new BizException(TradeErrorCode.PAY_REFUND_UNCERTAIN);
+            }
+            if (!response.isSuccess()) {
+                String msg = response.getSubMsg();
                 log.warn("支付宝退款失败，orderSn={}，outRequestNo={}，msg={}", orderSn, outRequestNo, msg);
-                throw new BizException(TradeErrorCode.PAY_REFUND_FAILED);
+                throw new BizException(TradeErrorCode.PAY_REFUND_FAILED,
+                        StringUtils.hasText(msg) ? msg : TradeErrorCode.PAY_REFUND_FAILED.message());
             }
             return response.getTradeNo() != null ? response.getTradeNo() : outRequestNo;
         } catch (AlipayApiException e) {
-            log.warn("调用支付宝退款异常，orderSn={}，outRequestNo={}", orderSn, outRequestNo, e);
-            throw new BizException(TradeErrorCode.PAY_REFUND_FAILED);
+            log.warn("调用支付宝退款异常，结果未明，orderSn={}，outRequestNo={}", orderSn, outRequestNo, e);
+            throw new BizException(TradeErrorCode.PAY_REFUND_UNCERTAIN);
         }
     }
 

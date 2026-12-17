@@ -12,6 +12,8 @@ import com.booth.agent.confirm.ConfirmTicket;
 import com.booth.agent.store.StoreApi;
 import com.booth.agent.write.ReceiverAddress;
 import com.booth.agent.write.WriteActionType;
+import com.booth.agent.write.WriteCircuitState;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -27,15 +29,26 @@ public class PrepareChangeAddressTool implements AgentTool {
     private final ConfirmService confirmService;
     private final BoothAgentProperties properties;
     private final ObjectMapper objectMapper;
+    private final WriteCircuitState circuitState;
 
     public PrepareChangeAddressTool(StoreApi storeApi,
                                     ConfirmService confirmService,
                                     BoothAgentProperties properties,
                                     ObjectMapper objectMapper) {
+        this(storeApi, confirmService, properties, objectMapper, new WriteCircuitState(properties));
+    }
+
+    @Autowired
+    public PrepareChangeAddressTool(StoreApi storeApi,
+                                    ConfirmService confirmService,
+                                    BoothAgentProperties properties,
+                                    ObjectMapper objectMapper,
+                                    WriteCircuitState circuitState) {
         this.storeApi = storeApi;
         this.confirmService = confirmService;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.circuitState = circuitState;
     }
 
     @Override
@@ -99,7 +112,7 @@ public class PrepareChangeAddressTool implements AgentTool {
         if (!properties.agent().skills().changeAddressEnabled()) {
             throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 40010, "改地址技能未开启");
         }
-        if (properties.agent().governance().writeCircuitOpen()) {
+        if (circuitState.isOpen()) {
             throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 50301,
                     "写操作暂时关闭（熔断），请稍后再试或致电店主");
         }
@@ -122,7 +135,7 @@ public class PrepareChangeAddressTool implements AgentTool {
         );
         String payloadJson = serializeAddress(address);
         ConfirmTicket ticket = confirmService.create(
-                context.memberToken(),
+                context.memberKey(),
                 WriteActionType.CHANGE_ADDRESS.name(),
                 orderSn,
                 null,

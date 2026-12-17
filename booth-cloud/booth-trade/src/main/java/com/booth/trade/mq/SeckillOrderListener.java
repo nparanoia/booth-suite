@@ -1,11 +1,12 @@
 package com.booth.trade.mq;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.rabbitmq.client.Channel;
+import com.booth.common.core.exception.BizException;
 import com.booth.trade.service.SeckillPlaceService;
 import com.booth.trade.support.SeckillMq;
 import com.booth.trade.support.SeckillOrderMessage;
 import com.booth.trade.support.TradeMetrics;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rabbitmq.client.Channel;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -31,7 +32,11 @@ public class SeckillOrderListener {
     public SeckillOrderListener(ObjectMapper objectMapper, SeckillPlaceService seckillPlaceService,
                                 TradeMetrics tradeMetrics) {
         this(objectMapper, seckillPlaceService, tradeMetrics,
-                RetryTemplate.builder().maxAttempts(3).exponentialBackoff(200, 3.0, 2000).build());
+                RetryTemplate.builder()
+                        .maxAttempts(3)
+                        .exponentialBackoff(200, 3.0, 2000)
+                        .notRetryOn(BizException.class)
+                        .build());
     }
 
     SeckillOrderListener(ObjectMapper objectMapper, SeckillPlaceService seckillPlaceService,
@@ -44,16 +49,25 @@ public class SeckillOrderListener {
 
     @RabbitListener(queues = SeckillMq.QUEUE)
     public void onOrder(Message message, Channel channel, @Header(AmqpHeaders.DELIVERY_TAG) long tag) throws IOException {
+        SeckillOrderMessage body = null;
         try {
-            SeckillOrderMessage body = objectMapper.readValue(
+            body = objectMapper.readValue(
                     new String(message.getBody(), StandardCharsets.UTF_8), SeckillOrderMessage.class);
+            SeckillOrderMessage payload = body;
             retryTemplate.execute(context -> {
-                seckillPlaceService.handle(body);
+                seckillPlaceService.handle(payload);
                 return null;
             });
             channel.basicAck(tag, false);
         } catch (Exception e) {
             log.error("秒杀下单消息失败，进入死信", e);
+            if (body != null) {
+                try {
+                    seckillPlaceService.compensateDeadLetter(body, "系统繁忙，下单未完成，请重试");
+                } catch (RuntimeException compEx) {
+                    log.error("秒杀死信补偿异常，requestId={}，orderSn={}", body.requestId(), body.orderSn(), compEx);
+                }
+            }
             tradeMetrics.mqDeadLettered(SeckillMq.QUEUE);
             channel.basicNack(tag, false, false);
         }

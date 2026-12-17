@@ -61,10 +61,12 @@ public final class TurnResolver {
                 && !looksLikeQuery(message)) {
             return new IntentRouter.IntentDecision(IntentType.AFTER_SALE, raw.orderSn());
         }
-        if (raw.orderSn() == null
-                && remembered != null
-                && (raw.type() == IntentType.AFTER_SALE || raw.type() == IntentType.ORDER_QUERY
-                || raw.type() == IntentType.CANCEL_ORDER || raw.type() == IntentType.CHANGE_ADDRESS)) {
+        boolean multiOrder = memory != null && memory.recentOrderSns() != null && memory.recentOrderSns().size() > 1;
+        boolean writeIntent = raw.type() == IntentType.AFTER_SALE
+                || raw.type() == IntentType.CANCEL_ORDER
+                || raw.type() == IntentType.CHANGE_ADDRESS;
+        if (raw.orderSn() == null && remembered != null
+                && ((writeIntent && !multiOrder) || raw.type() == IntentType.ORDER_QUERY)) {
             return new IntentRouter.IntentDecision(raw.type(), remembered);
         }
         return raw;

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { ProductListItem } from '@/types/api'
 import { money, placeholderPic } from '@/utils/format'
+import { sanitizeHtml } from '@/utils/sanitize'
 
 const props = withDefaults(defineProps<{
   product: ProductListItem
@@ -20,6 +21,14 @@ const pic = computed(() => {
 const hasOrig = computed(
   () => props.product.originalPrice != null && Number(props.product.originalPrice) > Number(props.product.price),
 )
+const savedAmount = computed(() => {
+  if (!hasOrig.value) return ''
+  const diff = Number(props.product.originalPrice) - Number(props.product.price)
+  return diff > 0 ? money(diff) : ''
+})
+const safeHighlightName = computed(() =>
+  props.product.highlightName ? sanitizeHtml(props.product.highlightName) : '',
+)
 </script>
 
 <template>
@@ -27,9 +36,11 @@ const hasOrig = computed(
     <div class="pic-wrap">
       <img :src="pic" :alt="product.name" loading="lazy" @error="imgFailed = true" />
       <span v-if="product.categoryName" class="cat-badge">{{ product.categoryName }}</span>
+      <span v-if="savedAmount && !dense" class="save-badge">直降 ¥{{ savedAmount }}</span>
     </div>
     <div class="body">
-      <h3>{{ product.name }}</h3>
+      <h3 v-if="safeHighlightName" class="hl" v-html="safeHighlightName" />
+      <h3 v-else>{{ product.name }}</h3>
       <p v-if="product.subTitle && !dense" class="sub">{{ product.subTitle }}</p>
       <div class="row">
         <div class="price-box">
@@ -49,10 +60,15 @@ const hasOrig = computed(
   background: var(--card);
   border-radius: var(--radius);
   overflow: hidden;
-  box-shadow: var(--shadow);
-  transition: transform .2s, box-shadow .2s;
+  border: 1px solid rgba(28, 25, 23, 0.06);
+  box-shadow: 0 4px 16px rgba(28, 25, 23, 0.05);
+  transition: transform .22s ease, box-shadow .22s ease, border-color .22s ease;
 }
-.item:hover { transform: translateY(-3px); box-shadow: 0 14px 36px rgba(25,25,25,.12); }
+.item:hover {
+  transform: translateY(-3px);
+  border-color: rgba(232, 93, 4, 0.22);
+  box-shadow: 0 14px 36px rgba(25,25,25,.11);
+}
 .pic-wrap {
   position: relative;
   aspect-ratio: 1.18;
@@ -74,9 +90,20 @@ const hasOrig = computed(
   border-radius: 999px;
   font-size: .72rem;
   font-weight: 500;
-  background: rgba(255,255,255,.88);
+  background: rgba(255,255,255,.9);
   color: var(--ink);
   backdrop-filter: blur(4px);
+}
+.save-badge {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: .7rem;
+  font-weight: 600;
+  background: rgba(232, 93, 4, 0.9);
+  color: #fff;
 }
 .body { padding: 12px 14px 14px; }
 h3 {
@@ -86,6 +113,11 @@ h3 {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+h3.hl :deep(em) {
+  color: var(--brand);
+  font-style: normal;
+  font-weight: 700;
 }
 .sub {
   margin: 6px 0 0;

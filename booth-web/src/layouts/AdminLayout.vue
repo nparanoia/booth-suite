@@ -15,9 +15,24 @@ const brand = BRAND
 const nav = computed(() => [
   { to: '/admin', label: '今日总览', show: true },
   { to: '/admin/products', label: '我的货架', show: admin.can('product:product:view') },
+  {
+    to: '/admin/catalog',
+    label: '分类与品牌',
+    show: admin.can('product:category:view') || admin.can('product:brand:view'),
+  },
   { to: '/admin/orders', label: '订单发货', show: admin.can('trade:order:view') },
   { to: '/admin/members', label: '本店会员', show: admin.can('user:member:view') },
   { to: '/admin/returns', label: '售后处理', show: admin.can('trade:order:edit') },
+  {
+    to: '/admin/marketing',
+    label: '营销秒杀',
+    show: admin.can('trade:coupon:view') || admin.can('trade:seckill:view'),
+  },
+  {
+    to: '/admin/access',
+    label: '权限管理',
+    show: admin.can('user:admin:view') || admin.can('user:role:view'),
+  },
   { to: '/admin/ops', label: '客服助手', show: admin.can('*') || admin.can('trade:order:view') },
 ])
 

@@ -17,8 +17,8 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - name: Run booth-cloud tests
-        run: mvn -f booth-cloud/pom.xml -B test
+      - name: Run booth-cloud unit & Testcontainers integration tests
+        run: mvn -f booth-cloud/pom.xml -B verify
 
   booth-agent:
     name: booth-agent (Maven + pgvector)
@@ -48,7 +48,7 @@ jobs:
         run: mvn -f booth-agent/pom.xml -B test
 
   booth-web:
-    name: booth-web (TypeScript + Vite build)
+    name: booth-web (Lint + Vitest + Build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +57,15 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: booth-web/package-lock.json
-      - name: Install & Build
+      - name: Install dependencies
         working-directory: booth-web
-        run: npm ci && npm run build
+        run: npm ci
+      - name: Lint
+        working-directory: booth-web
+        run: npm run lint
+      - name: Unit & Component Tests
+        working-directory: booth-web
+        run: npm run test
+      - name: Typecheck & Build
+        working-directory: booth-web
+        run: npm run build

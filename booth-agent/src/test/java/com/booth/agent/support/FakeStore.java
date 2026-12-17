@@ -1,6 +1,7 @@
 package com.booth.agent.support;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -19,9 +20,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** 按 booth-cloud 的业务码说话：别人的订单是 HTTP 200 语义下的 30201，不是再试一次就能成功。 */
 public final class FakeStore implements StoreApi {
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     public final String ownerToken = "member-a";
     public final String orderSn = "202610301234567890";
     public volatile String status = "COMPLETED";
+    public volatile String receiveTime;
     public volatile boolean unauthorized;
     public final AtomicInteger gets = new AtomicInteger();
     public final AtomicInteger lists = new AtomicInteger();
@@ -39,6 +43,12 @@ public final class FakeStore implements StoreApi {
     public volatile Runnable beforeApplyHook;
 
     public volatile List<Map<String, Object>> customItems = List.of();
+    public volatile List<Map<String, Object>> customOrders = List.of();
+    public volatile List<Map<String, Object>> customProducts = List.of();
+    public volatile Map<String, Object> customProductDetail;
+    public final AtomicInteger orderLists = new AtomicInteger();
+    public final AtomicInteger productSearches = new AtomicInteger();
+    public final AtomicInteger productDetails = new AtomicInteger();
     public final Map<String, String> receiver = new ConcurrentHashMap<>();
     public final List<Map<String, Object>> createdReturns = new CopyOnWriteArrayList<>();
 
@@ -62,6 +72,9 @@ public final class FakeStore implements StoreApi {
         node.put("orderSn", this.orderSn);
         node.put("status", status);
         node.put("payAmount", "12.34");
+        if (receiveTime != null) {
+            node.put("receiveTime", receiveTime);
+        }
         receiver.forEach(node::put);
         ArrayNode items = node.putArray("items");
         if (customItems == null || customItems.isEmpty()) {
@@ -184,5 +197,78 @@ public final class FakeStore implements StoreApi {
                 receiver.put(key, val.toString());
             }
         }
+    }
+
+    @Override
+    public JsonNode listOrders(String token, String statusFilter, int pageSize) {
+        orderLists.incrementAndGet();
+        if (unauthorized || !ownerToken.equals(token)) {
+            throw ToolExecutionException.booth(ToolErrorKind.AUTH, 401, "未登录或登录已过期");
+        }
+        ObjectNode root = JsonNodeFactory.instance.objectNode();
+        ArrayNode list = root.putArray("list");
+        if (customOrders != null && !customOrders.isEmpty()) {
+            for (Map<String, Object> o : customOrders) {
+                if (statusFilter != null && !statusFilter.equals(String.valueOf(o.get("status")))) {
+                    continue;
+                }
+                list.add(MAPPER.valueToTree(o));
+            }
+        } else if (statusFilter == null || statusFilter.equals(this.status)) {
+            ObjectNode row = list.addObject();
+            row.put("orderSn", this.orderSn);
+            row.put("status", this.status);
+            row.put("payAmount", "12.34");
+            row.put("createTime", "2026-12-15 10:00:00");
+        }
+        root.put("total", list.size());
+        return root;
+    }
+
+    @Override
+    public JsonNode searchProducts(String keyword, int pageSize) {
+        productSearches.incrementAndGet();
+        ObjectNode root = JsonNodeFactory.instance.objectNode();
+        ArrayNode list = root.putArray("list");
+        if (customProducts != null && !customProducts.isEmpty()) {
+            for (Map<String, Object> p : customProducts) {
+                String name = String.valueOf(p.getOrDefault("name", ""));
+                if (keyword == null || keyword.isBlank() || name.contains(keyword) || "推荐".equals(keyword)) {
+                    list.add(MAPPER.valueToTree(p));
+                }
+            }
+        } else {
+            ObjectNode p = list.addObject();
+            p.put("id", 8);
+            p.put("name", "素织新疆长绒棉针织空调盖毯");
+            p.put("subTitle", "A类母婴级精梳长绒棉");
+            p.put("price", "169.00");
+            p.put("originalPrice", "219.00");
+            p.put("sale", 42);
+        }
+        root.put("total", list.size());
+        return root;
+    }
+
+    @Override
+    public JsonNode getProductDetail(long productId) {
+        productDetails.incrementAndGet();
+        if (customProductDetail != null) {
+            return MAPPER.valueToTree(customProductDetail);
+        }
+        if (productId != 8L) {
+            throw ToolExecutionException.booth(ToolErrorKind.REJECTED, 40402, "未查到该商品或已下架");
+        }
+        return MAPPER.valueToTree(Map.of(
+                "id", 8L,
+                "name", "素织新疆长绒棉针织空调盖毯",
+                "subTitle", "A类母婴级精梳长绒棉",
+                "price", "169.00",
+                "params", List.of(Map.of("name", "材质", "value", "100%新疆长绒棉")),
+                "skus", List.of(
+                        Map.of("id", 801L, "specs", List.of(Map.of("name", "尺寸", "value", "150x200cm")), "price", "169.00", "availableStock", 15),
+                        Map.of("id", 802L, "specs", List.of(Map.of("name", "尺寸", "value", "200x230cm")), "price", "219.00", "availableStock", 0)
+                )
+        ));
     }
 }

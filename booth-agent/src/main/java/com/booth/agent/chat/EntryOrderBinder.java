@@ -31,6 +31,10 @@ public class EntryOrderBinder {
     }
 
     public ChatResponse bindAndOpen(String token, String conversationId, String rawOrderSn, String hint) {
+        return bindAndOpen(token, token, conversationId, rawOrderSn, hint);
+    }
+
+    public ChatResponse bindAndOpen(String token, String memberKey, String conversationId, String rawOrderSn, String hint) {
         String orderSn = normalize(rawOrderSn);
         if (orderSn == null) {
             return deny(conversationId, "订单号格式不正确，未能关联。", null);
@@ -44,7 +48,7 @@ public class EntryOrderBinder {
         if (data == null || !data.isObject()) {
             return deny(conversationId, "无法关联该订单：订单不存在或不属于当前账号。", orderSn);
         }
-        sessionService.bindOrderSn(token, conversationId, orderSn);
+        sessionService.bindOrderSn(memberKey, conversationId, orderSn);
         String status = OrderJson.statusLabel(data.get("status"));
         String tip = tipFor(hint, status);
         String reply = "已关联订单 " + orderSn + "，当前状态：" + status + "。" + tip;
@@ -61,6 +65,11 @@ public class EntryOrderBinder {
 
     /** 仅绑定槽位（后续还有用户正文时用），失败返回错误回复。 */
     public ChatResponse bindOnly(String token, String conversationId, String rawOrderSn) {
+        return bindOnly(token, token, conversationId, rawOrderSn);
+    }
+
+    /** 仅绑定槽位（后续还有用户正文时用），失败返回错误回复。 */
+    public ChatResponse bindOnly(String token, String memberKey, String conversationId, String rawOrderSn) {
         String orderSn = normalize(rawOrderSn);
         if (orderSn == null) {
             return deny(conversationId, "订单号格式不正确，未能关联。", null);
@@ -73,7 +82,7 @@ public class EntryOrderBinder {
         } catch (ToolExecutionException exception) {
             return deny(conversationId, "无法关联该订单：订单不存在或不属于当前账号。", orderSn);
         }
-        sessionService.bindOrderSn(token, conversationId, orderSn);
+        sessionService.bindOrderSn(memberKey, conversationId, orderSn);
         return null;
     }
 

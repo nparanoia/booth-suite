@@ -32,7 +32,7 @@ public final class ChatRun implements RunSignal {
 
     public static ChatRun start(String memberToken, String conversationId) {
         return new ChatRun(UUID.randomUUID().toString().replace("-", ""), conversationId,
-                Tokens.fingerprint(memberToken));
+                Tokens.identityHash(memberToken));
     }
 
     public String id() {

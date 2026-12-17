@@ -1,8 +1,25 @@
-# local notes / drafts — not for the public tree
+# local notes / drafts / eval traces & reports — not for the public tree
 /docs/
-booth-cloud/docs/
-booth-agent/docs/
-booth-web/docs/
+**/docs/
+docs/
+resume/
+metrics/
+demo/
+**/*.jsonl
+**/target/*-metrics.json
+**/benchmark-report.md
+**/*-bench-*.md
+**/acebench-*.md
+**/*.jtl
+**/*.dump
+**/*.dumpstream
+**/hs_err_pid*.log
+
+# extra local perf / scratch scripts
+booth-cloud/perf/order-hotspot.js
+booth-cloud/perf/product-detail.js
+booth-cloud/perf/search-compare.js
+booth-cloud/perf/seckill-burst.js
 
 # deps / build
 **/node_modules/
@@ -17,6 +34,8 @@ booth-web/docs/
 !booth-web/.env.development
 !booth-web/.env.production
 booth-cloud/deploy/.env
+**/application-local.yml
+**/application-local.properties
 
 # agent local data
 booth-agent/.pg/

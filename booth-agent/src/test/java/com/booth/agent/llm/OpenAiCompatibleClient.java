@@ -28,7 +28,7 @@ public class OpenAiCompatibleClient implements LlmClient {
 
     public OpenAiCompatibleClient(ObjectMapper objectMapper, BoothAgentProperties properties) {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory();
-        factory.setReadTimeout(Duration.ofSeconds(60));
+        factory.setReadTimeout(Duration.ofSeconds(90));
         this.restClient = RestClient.builder().requestFactory(factory).build();
         this.objectMapper = objectMapper;
         this.properties = properties;
@@ -86,6 +86,8 @@ public class OpenAiCompatibleClient implements LlmClient {
             throw new LlmUnavailableException("大模型返回无法识别");
         }
         String content = message.path("content").isTextual() ? message.path("content").asText() : null;
+        String reasoning = message.path("reasoning_content").isTextual()
+                ? message.path("reasoning_content").asText() : null;
         List<RequestedTool> calls = new ArrayList<>();
         JsonNode toolCalls = message.path("tool_calls");
         if (toolCalls.isArray()) {
@@ -98,7 +100,7 @@ public class OpenAiCompatibleClient implements LlmClient {
                 index++;
             }
         }
-        return new ModelReply(content, calls);
+        return new ModelReply(content, calls, reasoning);
     }
 
     private String argumentsJson(JsonNode arguments) {
@@ -125,6 +127,9 @@ public class OpenAiCompatibleClient implements LlmClient {
         }
         if ("assistant".equals(message.role()) && message.toolCalls() != null && !message.toolCalls().isEmpty()) {
             map.put("content", message.content() == null ? "" : message.content());
+            if (message.reasoningContent() != null) {
+                map.put("reasoning_content", message.reasoningContent());
+            }
             List<Map<String, Object>> calls = new ArrayList<>();
             for (RequestedTool call : message.toolCalls()) {
                 Map<String, Object> function = new LinkedHashMap<>();

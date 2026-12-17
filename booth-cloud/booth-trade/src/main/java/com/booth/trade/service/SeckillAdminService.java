@@ -39,6 +39,7 @@ public class SeckillAdminService {
     private final SeckillOrderMapper seckillOrderMapper;
     private final SkuInnerClient skuInnerClient;
     private final StringRedisTemplate redis;
+    private final SeckillWarmupService warmupService;
 
     public PageResult<SeckillActivity> pageActivities(long pageNum, long pageSize) {
         return PageResults.of(activityMapper.selectPage(Page.of(pageNum, pageSize),
@@ -82,6 +83,7 @@ public class SeckillAdminService {
                 .eq(SeckillActivity::getId, id)
                 .eq(SeckillActivity::getStatus, ReleaseStatus.DRAFT));
         BizException.throwIf(updated == 0, TradeErrorCode.SECKILL_IMMUTABLE);
+        warmupService.warmupActivity(id);
     }
 
     public void offline(Long id) {
@@ -90,6 +92,7 @@ public class SeckillAdminService {
                 .eq(SeckillActivity::getId, id)
                 .eq(SeckillActivity::getStatus, ReleaseStatus.RELEASED));
         BizException.throwIf(updated == 0, TradeErrorCode.SECKILL_IMMUTABLE);
+        warmupService.warmupActivity(id);
     }
 
     public List<SeckillSession> sessions() {
@@ -143,6 +146,9 @@ public class SeckillAdminService {
         row.setPerLimit(request.perLimit());
         row.setSort(request.sort() == null ? 0 : request.sort());
         skuMapper.insert(row);
+        if (activity.getStatus() == ReleaseStatus.RELEASED) {
+            warmupService.warmupActivity(activity.getId());
+        }
         return row.getId();
     }
 

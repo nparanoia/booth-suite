@@ -52,7 +52,7 @@
 }
 
 .admin-nav a:hover,
-.admin-nav a.router-link-active {
+.admin-nav a.router-link-exact-active {
   background: rgba(255,103,0,.16);
   color: #fff;
 }

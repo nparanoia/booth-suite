@@ -2,8 +2,12 @@ package com.booth.agent.session;
 
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -37,6 +41,18 @@ public final class SlotFiller {
         }
         Matcher matcher = ORDER_SN.matcher(message.trim());
         return matcher.find() ? matcher.group(1) : null;
+    }
+
+    public static List<String> extractAllOrderSns(String message) {
+        if (!StringUtils.hasText(message)) {
+            return List.of();
+        }
+        Set<String> found = new LinkedHashSet<>();
+        Matcher matcher = ORDER_SN.matcher(message.trim());
+        while (matcher.find()) {
+            found.add(matcher.group(1));
+        }
+        return List.copyOf(found);
     }
 
     public static Long extractOrderItemId(String message) {

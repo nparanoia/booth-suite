@@ -25,6 +25,8 @@ public enum TradeErrorCode implements ErrorCode {
     PAY_CHANNEL_DISABLED(30303, "未配置支付渠道"),
     PAY_REFUND_FAILED(30304, "退款失败"),
     PAY_REFUND_INVALID(30305, "当前支付状态不支持退款"),
+    PAY_REFUND_IN_PROGRESS(30306, "退款正在处理中，请稍后重试"),
+    PAY_REFUND_UNCERTAIN(30307, "渠道退款结果未明，请稍后重试"),
 
     COUPON_NOT_FOUND(30401, "优惠券不存在"),
     COUPON_UNAVAILABLE(30402, "优惠券不可用"),

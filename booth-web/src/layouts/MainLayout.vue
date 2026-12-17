@@ -33,5 +33,5 @@ onMounted(async () => {
 
 <style scoped>
 .shell { min-height: 100vh; display: flex; flex-direction: column; }
-.main { flex: 1; padding-bottom: 24px; }
+.main { flex: 1; padding-bottom: 76px; }
 </style>

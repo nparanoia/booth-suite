@@ -42,6 +42,7 @@ public class SeckillReservationService {
 
     public void queue(String requestId, long memberId, long seckillSkuId, int quantity, String orderSn) {
         write(requestId, memberId, seckillSkuId, quantity, QUEUED, orderSn, null);
+        redis.opsForZSet().add(SeckillKeys.queuedIndex(), requestId, System.currentTimeMillis());
     }
 
     public void succeed(String requestId, String orderSn) {
@@ -49,6 +50,7 @@ public class SeckillReservationService {
         redis.opsForHash().put(key, "status", SUCCESS);
         redis.opsForHash().put(key, "orderSn", orderSn);
         redis.opsForHash().delete(key, "reason");
+        redis.opsForZSet().remove(SeckillKeys.queuedIndex(), requestId);
     }
 
     public void fail(String requestId, String reason) {
@@ -57,6 +59,12 @@ public class SeckillReservationService {
         if (reason != null) {
             redis.opsForHash().put(key, "reason", reason);
         }
+        redis.opsForZSet().remove(SeckillKeys.queuedIndex(), requestId);
+    }
+
+    public void markAborted(String requestId, long seckillSkuId) {
+        long ttl = ttlSeconds(seckillSkuId);
+        redis.opsForValue().setIfAbsent(SeckillKeys.abort(requestId), "1", Duration.ofSeconds(ttl));
     }
 
     public boolean aborted(String requestId) {

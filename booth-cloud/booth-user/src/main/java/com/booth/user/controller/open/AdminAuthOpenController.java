@@ -1,5 +1,6 @@
 package com.booth.user.controller.open;
 
+import com.booth.common.core.constant.AuthHeaders;
 import com.booth.common.core.result.Result;
 import com.booth.user.dto.LoginRequest;
 import com.booth.user.service.AdminAuthService;
@@ -31,13 +32,12 @@ public class AdminAuthOpenController {
     }
 
     /**
-     * 网关会把它看到的客户端地址追加到 X-Forwarded-For 末尾；前面的部分客户端可以自己伪造，只取最后一段。
+     * 优先读取网关清洗并按受信任代理跳数解析后的 X-Client-Ip，防止客户端伪造 X-Forwarded-For。
      */
     private static String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (StringUtils.hasText(forwarded)) {
-            String[] parts = forwarded.split(",");
-            return parts[parts.length - 1].trim();
+        String gatewayIp = request.getHeader(AuthHeaders.CLIENT_IP);
+        if (StringUtils.hasText(gatewayIp)) {
+            return gatewayIp.trim();
         }
         return request.getRemoteAddr();
     }

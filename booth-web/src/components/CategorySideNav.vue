@@ -83,11 +83,12 @@ function close() {
   position: relative;
   width: 234px;
   flex-shrink: 0;
-  background: rgba(28, 25, 23, 0.86);
+  background: #181615;
   color: #fff;
   z-index: 3;
   display: flex;
   flex-direction: column;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
 }
 .list {
   list-style: none;
@@ -101,9 +102,11 @@ function close() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 18px 10px 22px;
+  padding: 10px 18px 10px 20px;
+  border-left: 3px solid transparent;
   color: #fff;
   font-size: .92rem;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
 }
 .label-col {
   display: flex;
@@ -121,7 +124,8 @@ function close() {
 }
 .list li.on .row,
 .list li:hover .row {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.08);
+  border-left-color: var(--brand);
   color: #ffd6b8;
 }
 .name {

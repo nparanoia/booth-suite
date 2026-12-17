@@ -6,6 +6,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.util.Map;
 
@@ -13,15 +18,34 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
 /**
- * 需要本地 docker compose 环境。每个 Mapper 按实体的全部字段查一次，实体和表结构对不上时立即报错。
- * 运行：mvn -pl booth-user -am test -Dtest=MapperSchemaIT -Dsurefire.failIfNoSpecifiedTests=false
+ * 基于 Testcontainers MySQL 8.4 运行全部 Flyway 迁移并校验实体映射。
+ * 运行：mvn -pl booth-user -am verify -Dit.test=MapperSchemaIT
  */
+@Testcontainers
 @SpringBootTest(properties = {
+        "spring.cloud.nacos.discovery.enabled=false",
+        "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.register-enabled=false",
         "spring.task.scheduling.enabled=false",
-        "spring.rabbitmq.listener.simple.auto-startup=false"
+        "spring.rabbitmq.listener.simple.auto-startup=false",
+        "booth.security.allow-dev-secret=true"
 })
 class MapperSchemaIT {
+
+    @Container
+    static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
+            .withDatabaseName("booth_user")
+            .withUsername("booth")
+            .withPassword("booth123")
+            .withStartupTimeoutSeconds(240)
+            .withConnectTimeoutSeconds(240);
+
+    @DynamicPropertySource
+    static void registerDatasource(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", () -> MYSQL.getJdbcUrl() + "?characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true");
+        registry.add("spring.datasource.username", MYSQL::getUsername);
+        registry.add("spring.datasource.password", MYSQL::getPassword);
+    }
 
     @Autowired
     private ApplicationContext context;

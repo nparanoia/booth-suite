@@ -2,7 +2,8 @@ package com.booth.user.service;
 
 import com.booth.common.core.exception.BizException;
 import com.booth.user.error.UserErrorCode;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
@@ -12,16 +13,12 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * 登录失败按「账号 + IP」双维度原子限流：同一账号失败 10 次锁定，同出口 IP 放宽到 30 次避免误封共享出口用户。
+ * 登录失败按「账号 + IP」双维度原子限流：默认同一账号失败 10 次锁定，同出口 IP 放宽到 30 次，均可通过配置覆盖。
  */
 @Service
-@RequiredArgsConstructor
 public class LoginRateLimiter {
 
     private static final String PREFIX = "booth:login:fail:";
-    private static final int MAX_ACCOUNT_FAILS = 10;
-    private static final int MAX_IP_FAILS = 30;
-    private static final Duration WINDOW = Duration.ofMinutes(15);
     private static final DefaultRedisScript<Long> RECORD_FAIL_SCRIPT = new DefaultRedisScript<>(
             """
                     local count = redis.call('INCR', KEYS[1])
@@ -33,16 +30,34 @@ public class LoginRateLimiter {
             Long.class);
 
     private final StringRedisTemplate redis;
+    private final int maxAccountFails;
+    private final int maxIpFails;
+    private final Duration window;
+
+    public LoginRateLimiter(StringRedisTemplate redis) {
+        this(redis, 10, 30, Duration.ofMinutes(15));
+    }
+
+    @Autowired
+    public LoginRateLimiter(StringRedisTemplate redis,
+                            @Value("${booth.login.max-account-fails:10}") int maxAccountFails,
+                            @Value("${booth.login.max-ip-fails:30}") int maxIpFails,
+                            @Value("${booth.login.window:15m}") Duration window) {
+        this.redis = redis;
+        this.maxAccountFails = Math.max(1, maxAccountFails);
+        this.maxIpFails = Math.max(1, maxIpFails);
+        this.window = window == null || window.isZero() || window.isNegative() ? Duration.ofMinutes(15) : window;
+    }
 
     public void guard(String scope, String ip) {
-        checkThreshold(ipKey(scope, ip), MAX_IP_FAILS);
+        checkThreshold(ipKey(scope, ip), maxIpFails);
     }
 
     public void guard(String scope, String ip, String account) {
         if (StringUtils.hasText(account)) {
-            checkThreshold(accountKey(scope, account), MAX_ACCOUNT_FAILS);
+            checkThreshold(accountKey(scope, account), maxAccountFails);
         }
-        checkThreshold(ipKey(scope, ip), MAX_IP_FAILS);
+        checkThreshold(ipKey(scope, ip), maxIpFails);
     }
 
     public void recordFail(String scope, String ip) {
@@ -81,7 +96,7 @@ public class LoginRateLimiter {
     }
 
     private void recordKey(String key) {
-        redis.execute(RECORD_FAIL_SCRIPT, List.of(key), String.valueOf(WINDOW.toSeconds()));
+        redis.execute(RECORD_FAIL_SCRIPT, List.of(key), String.valueOf(window.toSeconds()));
     }
 
     private static String ipKey(String scope, String ip) {

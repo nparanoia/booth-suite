@@ -67,12 +67,20 @@ class StoreErrorsTest {
     }
 
     @Test
-    void connectionRefusedIsNotTimeout() {
+    void connectionRefusedIsUnavailableNotTimeoutOrRejected() {
         ToolExecutionException error = StoreErrors.access(
                 new ResourceAccessException("I/O", new ConnectException("Connection refused")));
-        assertEquals(ToolErrorKind.REJECTED, error.kind());
+        assertEquals(ToolErrorKind.UNAVAILABLE, error.kind());
         assertEquals("商城暂时不可用", error.getMessage());
         assertFalse(StoreErrors.timeout(error));
+    }
+
+    @Test
+    void http5xxIsUnavailableRatherThanTerminalRejected() {
+        for (int status : new int[]{500, 502, 503}) {
+            ToolExecutionException error = StoreErrors.response(http(status, "{\"message\":\"bad gateway\"}"));
+            assertEquals(ToolErrorKind.UNAVAILABLE, error.kind(), "status=" + status);
+        }
     }
 
     private static RestClientResponseException http(int status, String body) {

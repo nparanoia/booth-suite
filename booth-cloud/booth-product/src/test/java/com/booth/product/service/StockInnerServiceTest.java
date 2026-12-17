@@ -135,4 +135,53 @@ class StockInnerServiceTest {
         verify(skuMapper).update(isNull(), any());
         verify(viewCache).evictStock(10L);
     }
+
+    @Test
+    void deductRejectsMissingOrReleasedAndDeductsLockedIdempotently() {
+        when(lockRecordMapper.selectList(any())).thenReturn(List.of());
+        BizException missing = assertThrows(BizException.class, () -> service.deduct("ORD-EMPTY"));
+        assertEquals(ProductErrorCode.STOCK_LOCK_CONFLICT, missing.getErrorCode());
+
+        StockLockRecord released = new StockLockRecord();
+        released.setId(1L);
+        released.setSkuId(100L);
+        released.setQuantity(2);
+        released.setStatus(StockLockStatus.RELEASED);
+        when(lockRecordMapper.selectList(any())).thenReturn(List.of(released));
+        BizException relEx = assertThrows(BizException.class, () -> service.deduct("ORD-REL"));
+        assertEquals(ProductErrorCode.STOCK_LOCK_CONFLICT, relEx.getErrorCode());
+
+        StockLockRecord locked = new StockLockRecord();
+        locked.setId(2L);
+        locked.setSkuId(100L);
+        locked.setQuantity(2);
+        locked.setStatus(StockLockStatus.LOCKED);
+        when(lockRecordMapper.selectList(any())).thenReturn(List.of(locked));
+        when(lockRecordMapper.update(isNull(), any())).thenReturn(0);
+        when(lockRecordMapper.selectById(2L)).thenReturn(released);
+        BizException raceRel = assertThrows(BizException.class, () -> service.deduct("ORD-RACE-REL"));
+        assertEquals(ProductErrorCode.STOCK_LOCK_CONFLICT, raceRel.getErrorCode());
+
+        StockLockRecord deducted = new StockLockRecord();
+        deducted.setId(2L);
+        deducted.setSkuId(100L);
+        deducted.setQuantity(2);
+        deducted.setStatus(StockLockStatus.DEDUCTED);
+        when(lockRecordMapper.selectList(any())).thenReturn(List.of(deducted));
+        service.deduct("ORD-DONE");
+
+        Sku sku = new Sku();
+        sku.setId(100L);
+        sku.setProductId(10L);
+        when(lockRecordMapper.selectList(any())).thenReturn(List.of(locked));
+        when(lockRecordMapper.update(isNull(), any())).thenReturn(1);
+        when(skuMapper.update(isNull(), any())).thenReturn(1);
+        when(skuMapper.selectById(100L)).thenReturn(sku);
+        when(productMapper.update(isNull(), any())).thenReturn(1);
+
+        service.deduct("ORD-OK");
+
+        verify(productMapper).update(isNull(), any());
+        verify(viewCache).evictStock(10L);
+    }
 }

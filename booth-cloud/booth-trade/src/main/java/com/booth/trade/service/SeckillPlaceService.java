@@ -129,6 +129,19 @@ public class SeckillPlaceService {
         log.info("秒杀下单失败，requestId={}，原因={}", message.requestId(), reason);
     }
 
+    public void compensateDeadLetter(SeckillOrderMessage message, String reason) {
+        if (findByOrderSn(message.orderSn()) != null) {
+            reservationService.succeed(message.requestId(), message.orderSn());
+            return;
+        }
+        reservationService.markAborted(message.requestId(), message.seckillSkuId());
+        release(message);
+        reservationService.revertRequest(message.requestId(), message.memberId(), message.seckillSkuId(), message.quantity());
+        String msg = (reason == null || reason.isBlank()) ? "系统繁忙，下单未完成，请重试" : reason;
+        reservationService.fail(message.requestId(), msg);
+        log.warn("秒杀下单进入死信补偿完成，requestId={}，orderSn={}", message.requestId(), message.orderSn());
+    }
+
     private void release(SeckillOrderMessage message) {
         try {
             SeckillSku seckill = adminService.requireSku(message.seckillSkuId());

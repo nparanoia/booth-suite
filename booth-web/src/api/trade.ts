@@ -1,5 +1,5 @@
 import { deleteData, getData, postData, putData } from './http'
-import type { Cart, OrderConfirm, OrderDetail, OrderSummary, PageResult } from '@/types/api'
+import type { Cart, OrderConfirm, OrderDetail, OrderSummary, PageResult, ReturnApplyItem } from '@/types/api'
 
 export function fetchCart() {
   return getData<Cart>('/trade/app/cart')
@@ -66,4 +66,38 @@ export function confirmMockPay(orderSn: string) {
 
 export function receiveOrder(orderSn: string) {
   return postData<void>(`/trade/app/orders/${orderSn}/receive`)
+}
+
+export function updateOrderReceiver(
+  orderSn: string,
+  payload: {
+    receiverName: string
+    receiverPhone: string
+    receiverProvince: string
+    receiverCity: string
+    receiverRegion: string
+    receiverDetailAddress: string
+  },
+) {
+  return putData<void>(`/trade/app/orders/${orderSn}/receiver`, payload)
+}
+
+export function hideOrder(orderSn: string) {
+  return deleteData<void>(`/trade/app/orders/${orderSn}`)
+}
+
+export function applyReturn(
+  orderSn: string,
+  payload: {
+    orderItemId: number
+    reason: string
+    description?: string
+    proofPics?: string
+  },
+) {
+  return postData<number>(`/trade/app/orders/${orderSn}/returns`, payload)
+}
+
+export function fetchMyReturns() {
+  return getData<ReturnApplyItem[]>('/trade/app/returns')
 }

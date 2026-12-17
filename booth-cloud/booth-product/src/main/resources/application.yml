@@ -34,5 +34,5 @@ spring:
 
 booth:
   order:
-    # 没单独配置时宁可等满一天再对账。比交易服务更早释放，顾客还可能付款，库存却已经卖给别人
-    pay-timeout: ${BOOTH_ORDER_PAY_TIMEOUT:24h}
+    # 与交易服务默认支付超时保持一致，可通过 BOOTH_ORDER_PAY_TIMEOUT 统一覆盖
+    pay-timeout: ${BOOTH_ORDER_PAY_TIMEOUT:30m}

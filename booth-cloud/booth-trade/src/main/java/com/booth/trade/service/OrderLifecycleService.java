@@ -4,11 +4,14 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.booth.common.core.exception.BizException;
 import com.booth.trade.config.OrderProperties;
 import com.booth.trade.entity.OrderStatusLog;
+import com.booth.trade.entity.PaymentRecord;
 import com.booth.trade.entity.TradeOrder;
 import com.booth.trade.entity.TradeOrderItem;
 import com.booth.trade.enums.OrderStatus;
+import com.booth.trade.enums.PaymentStatus;
 import com.booth.trade.error.TradeErrorCode;
 import com.booth.trade.mapper.OrderStatusLogMapper;
+import com.booth.trade.mapper.PaymentRecordMapper;
 import com.booth.trade.mapper.TradeOrderItemMapper;
 import com.booth.trade.mapper.TradeOrderMapper;
 import com.booth.trade.support.OrderEvent;
@@ -34,6 +37,7 @@ public class OrderLifecycleService {
     private final TradeOrderMapper orderMapper;
     private final TradeOrderItemMapper itemMapper;
     private final OrderStatusLogMapper statusLogMapper;
+    private final PaymentRecordMapper paymentRecordMapper;
     private final LocalMessageService localMessageService;
     private final OrderProperties orderProperties;
     private final TransactionTemplate transactionTemplate;
@@ -42,8 +46,18 @@ public class OrderLifecycleService {
         return orderMapper.selectOne(Wrappers.<TradeOrder>lambdaQuery().eq(TradeOrder::getOrderSn, orderSn));
     }
 
+    public TradeOrder findForUpdate(String orderSn) {
+        return orderMapper.selectByOrderSnForUpdate(orderSn);
+    }
+
     public TradeOrder require(String orderSn) {
         TradeOrder order = find(orderSn);
+        BizException.throwIf(order == null, TradeErrorCode.ORDER_NOT_FOUND);
+        return order;
+    }
+
+    public TradeOrder requireForUpdate(String orderSn) {
+        TradeOrder order = findForUpdate(orderSn);
         BizException.throwIf(order == null, TradeErrorCode.ORDER_NOT_FOUND);
         return order;
     }
@@ -192,6 +206,10 @@ public class OrderLifecycleService {
         if (updated == 0) {
             return false;
         }
+        paymentRecordMapper.update(null, Wrappers.<PaymentRecord>lambdaUpdate()
+                .set(PaymentRecord::getStatus, PaymentStatus.CLOSED)
+                .eq(PaymentRecord::getOrderSn, order.getOrderSn())
+                .eq(PaymentRecord::getStatus, PaymentStatus.WAIT_PAY));
         appendLog(order.getId(), OrderStatus.WAIT_PAY, OrderStatus.CLOSED, operatorType, operator, reason);
         localMessageService.save(OrderMq.BIZ_CLOSED, order.getOrderSn(), OrderMq.EVENT_EXCHANGE, OrderMq.RK_CLOSED,
                 new OrderEvent(order.getOrderSn()), 0);

@@ -1,5 +1,6 @@
 package com.booth.user.controller.open;
 
+import com.booth.common.core.constant.AuthHeaders;
 import com.booth.common.core.result.Result;
 import com.booth.user.dto.LoginRequest;
 import com.booth.user.dto.MemberRegisterRequest;
@@ -37,10 +38,9 @@ public class MemberOpenController {
     }
 
     private static String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (StringUtils.hasText(forwarded)) {
-            String[] parts = forwarded.split(",");
-            return parts[parts.length - 1].trim();
+        String gatewayIp = request.getHeader(AuthHeaders.CLIENT_IP);
+        if (StringUtils.hasText(gatewayIp)) {
+            return gatewayIp.trim();
         }
         return request.getRemoteAddr();
     }

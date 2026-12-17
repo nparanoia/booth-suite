@@ -6,6 +6,7 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -29,7 +30,8 @@ public class WriteActionRepository {
             rs.getString("last_error"),
             rs.getString("result_ref"),
             rs.getTimestamp("created_at").toInstant(),
-            rs.getTimestamp("updated_at").toInstant()
+            rs.getTimestamp("updated_at").toInstant(),
+            rs.getString("resolved_by")
     );
 
     private final JdbcTemplate jdbc;
@@ -57,17 +59,26 @@ public class WriteActionRepository {
                             max_attempts int NOT NULL DEFAULT 3,
                             last_error text,
                             result_ref text,
+                            resolved_by text,
                             created_at timestamptz NOT NULL DEFAULT now(),
                             updated_at timestamptz NOT NULL DEFAULT now()
                         )
                         """);
         jdbc.execute("ALTER TABLE write_action_log ADD COLUMN IF NOT EXISTS payload_json text");
+        jdbc.execute("ALTER TABLE write_action_log ADD COLUMN IF NOT EXISTS resolved_by text");
         jdbc.execute("CREATE INDEX IF NOT EXISTS write_action_log_status_idx ON write_action_log (status, updated_at)");
+        jdbc.execute("DROP INDEX IF EXISTS write_action_log_inflight_uk");
         jdbc.execute("""
-                CREATE UNIQUE INDEX IF NOT EXISTS write_action_log_inflight_uk
-                    ON write_action_log (order_sn, action)
+                CREATE UNIQUE INDEX IF NOT EXISTS write_action_log_inflight_item_uk
+                    ON write_action_log (order_sn, action, COALESCE(order_item_id, 0))
                     WHERE status IN ('PENDING', 'NEED_RECONCILE')
                 """);
+    }
+
+    public Optional<WriteActionRecord> findById(long id) {
+        List<WriteActionRecord> list = jdbc.query(
+                "SELECT * FROM write_action_log WHERE id = ?", ROW, id);
+        return list.stream().findFirst();
     }
 
     public Optional<WriteActionRecord> findByTicketId(String ticketId) {
@@ -125,6 +136,31 @@ public class WriteActionRepository {
                 status.name(), error, id);
     }
 
+    /** 查证阶段发生瞬态异常时仅释放回 NEED_RECONCILE，不消耗重试次数，不破坏部分唯一锁。 */
+    public void releaseBackToReconcile(long id, String error) {
+        jdbc.update(
+                """
+                        UPDATE write_action_log
+                        SET status = 'NEED_RECONCILE', last_error = ?, updated_at = now()
+                        WHERE id = ? AND status = 'PENDING'
+                        """,
+                error, id);
+    }
+
+    /** 将长时间卡在 PENDING（进程崩溃/重启残留）的记录回收转入 NEED_RECONCILE。 */
+    public int recoverStuckPending(Duration staleAfter) {
+        Instant cutoff = Instant.now().minus(staleAfter == null ? Duration.ofMinutes(2) : staleAfter);
+        return jdbc.update(
+                """
+                        UPDATE write_action_log
+                        SET status = 'NEED_RECONCILE',
+                            last_error = COALESCE(last_error, '进程异常中断，已自动转入待核对'),
+                            updated_at = now()
+                        WHERE status = 'PENDING' AND updated_at < ?
+                        """,
+                Timestamp.from(cutoff));
+    }
+
     public int countNeedReconcile() {
         Integer count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM write_action_log WHERE status = 'NEED_RECONCILE'", Integer.class);
@@ -139,23 +175,29 @@ public class WriteActionRepository {
     }
 
     public boolean resolveByAdmin(long id, boolean succeeded, String resultRef, String note) {
+        return resolveByAdmin(id, succeeded, resultRef, note, "admin");
+    }
+
+    public boolean resolveByAdmin(long id, boolean succeeded, String resultRef, String note, String resolvedBy) {
+        String resolver = resolvedBy == null || resolvedBy.isBlank() ? "admin" : resolvedBy.trim();
         if (succeeded) {
             int updated = jdbc.update(
                     """
                             UPDATE write_action_log
-                            SET status = 'SUCCESS', result_ref = ?, last_error = NULL, updated_at = now()
+                            SET status = 'SUCCESS', result_ref = ?, last_error = NULL,
+                                resolved_by = ?, updated_at = now()
                             WHERE id = ? AND status = 'NEED_RECONCILE'
                             """,
-                    resultRef, id);
+                    resultRef, resolver, id);
             return updated == 1;
         }
         int updated = jdbc.update(
                 """
                         UPDATE write_action_log
-                        SET status = 'FAILED', last_error = ?, updated_at = now()
+                        SET status = 'FAILED', last_error = ?, resolved_by = ?, updated_at = now()
                         WHERE id = ? AND status = 'NEED_RECONCILE'
                         """,
-                note == null || note.isBlank() ? "管理员人工核销失败" : note.trim(), id);
+                note == null || note.isBlank() ? "管理员人工核销失败" : note.trim(), resolver, id);
         return updated == 1;
     }
 }

@@ -237,12 +237,18 @@ h2 {
   animation: float 7s ease-in-out infinite;
 }
 .product {
-  width: min(100%, 260px);
+  width: min(100%, 264px);
   aspect-ratio: 1;
   object-fit: cover;
-  border-radius: 20px;
-  box-shadow: 0 18px 48px rgba(0,0,0,.22);
-  background: #f6f5f3;
+  border-radius: 22px;
+  padding: 6px;
+  background: rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  box-shadow: 0 22px 52px rgba(0, 0, 0, .28);
+  transition: transform .35s ease;
+}
+.slide:hover .product {
+  transform: translateY(-4px) scale(1.02);
 }
 .feature-card {
   width: min(100%, 270px);
@@ -262,13 +268,13 @@ h2 {
   font-size: .88rem;
   font-weight: 500;
 }
-.orange { background: linear-gradient(135deg, #ff8a3d, #ff6700 55%, #c2410c); color: #fff; }
-.ink { background: linear-gradient(135deg, #1f2937, #111827 60%, #000); color: #fff; }
-.mint { background: linear-gradient(135deg, #34d399, #0f766e 60%, #115e59); color: #fff; }
-.violet { background: linear-gradient(135deg, #a78bfa, #6d28d9 55%, #4c1d95); color: #fff; }
-.sand { background: linear-gradient(135deg, #fde68a, #f59e0b 50%, #b45309); color: #1c1917; }
-.rose { background: linear-gradient(135deg, #fb7185, #e11d48 55%, #9f1239); color: #fff; }
-.sky { background: linear-gradient(135deg, #7dd3fc, #0284c7 55%, #075985); color: #fff; }
+.orange { background: radial-gradient(circle at 85% 20%, rgba(255, 224, 178, .28), transparent 45%), linear-gradient(135deg, #ff8a3d, #f95700 58%, #b83606); color: #fff; }
+.ink { background: radial-gradient(circle at 85% 20%, rgba(255, 103, 0, .2), transparent 45%), linear-gradient(135deg, #1f2937, #111827 60%, #030712); color: #fff; }
+.mint { background: radial-gradient(circle at 85% 20%, rgba(167, 243, 208, .22), transparent 45%), linear-gradient(135deg, #10b981, #0f766e 60%, #115e59); color: #fff; }
+.violet { background: radial-gradient(circle at 85% 20%, rgba(221, 214, 254, .22), transparent 45%), linear-gradient(135deg, #a78bfa, #6d28d9 55%, #4c1d95); color: #fff; }
+.sand { background: radial-gradient(circle at 85% 20%, rgba(255, 255, 255, .28), transparent 45%), linear-gradient(135deg, #fde68a, #f59e0b 50%, #b45309); color: #1c1917; }
+.rose { background: radial-gradient(circle at 85% 20%, rgba(255, 228, 230, .24), transparent 45%), linear-gradient(135deg, #fb7185, #e11d48 55%, #9f1239); color: #fff; }
+.sky { background: radial-gradient(circle at 85% 20%, rgba(224, 242, 254, .24), transparent 45%), linear-gradient(135deg, #38bdf8, #0284c7 55%, #075985); color: #fff; }
 .orange .btn, .ink .btn, .mint .btn, .violet .btn, .rose .btn, .sky .btn {
   background: #fff;
   color: #111;

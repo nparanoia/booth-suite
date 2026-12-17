@@ -109,24 +109,35 @@ function search() {
   flex: 1;
   border: 1px solid var(--line);
   border-radius: 999px;
-  padding: 10px 16px;
+  padding: 9px 16px;
   outline: none;
-  background: #fff;
+  background: #f8f7f5;
+  transition: border-color .2s, background-color .2s, box-shadow .2s;
 }
-.search input:focus { border-color: var(--brand); }
-.search .btn { padding: 10px 18px; }
+.search input:focus {
+  border-color: var(--brand);
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(232, 93, 4, .1);
+}
+.search .btn { padding: 9px 18px; }
 .nav {
   display: flex;
   align-items: center;
-  gap: 18px;
-  font-size: .95rem;
+  gap: 8px;
+  font-size: .92rem;
 }
-.nav a:hover { color: var(--brand); }
+.nav a {
+  padding: 6px 10px;
+  border-radius: 999px;
+  transition: color .15s, background-color .15s;
+}
+.nav a:hover { color: var(--brand); background: #fff7ed; }
+.nav a.router-link-active { color: var(--brand); font-weight: 600; background: #fff3e6; }
 .cart-link { position: relative; }
 .cart-link em {
   position: absolute;
-  top: -10px;
-  right: -16px;
+  top: -4px;
+  right: -4px;
   min-width: 18px;
   height: 18px;
   padding: 0 5px;

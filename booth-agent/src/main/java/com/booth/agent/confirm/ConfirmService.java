@@ -26,7 +26,7 @@ public class ConfirmService {
 
     public ConfirmTicket create(String memberToken, String action, String orderSn, Long orderItemId,
                                 String reason, String description, String conversationId) {
-        String memberHash = Tokens.fingerprint(memberToken);
+        String memberHash = Tokens.identityHash(memberToken);
         String fingerprint = ParamFingerprints.of(action, orderSn, orderItemId, reason, description);
         String indexKey = FP_PREFIX + memberHash + ":" + fingerprint;
         String existingId = store.get(indexKey);
@@ -54,7 +54,7 @@ public class ConfirmService {
             throw new ApiException(400, 40001, "确认单已失效，请重新发起");
         }
         ConfirmTicket ticket = fromJson(json);
-        if (!ticket.memberTokenHash().equals(Tokens.fingerprint(memberToken))) {
+        if (!ticket.memberTokenHash().equals(Tokens.identityHash(memberToken))) {
             throw new ApiException(403, 40301, "确认单与当前登录不一致");
         }
         return ticket;
@@ -75,13 +75,24 @@ public class ConfirmService {
         return ticket;
     }
 
+    /** 在写入 write_action_log PENDING 成功之后再清理 Redis 确认票，避免并发冲突时误删。 */
+    public void deleteAfterAccepted(ConfirmTicket ticket) {
+        if (ticket == null) {
+            return;
+        }
+        store.delete(PREFIX + ticket.ticketId());
+        if (StringUtils.hasText(ticket.paramFingerprint())) {
+            store.delete(FP_PREFIX + ticket.memberTokenHash() + ":" + ticket.paramFingerprint());
+        }
+    }
+
     public Optional<ConfirmTicket> discard(String memberToken, String ticketId) {
         String json = store.get(PREFIX + ticketId);
         if (json == null) {
             return Optional.empty();
         }
         ConfirmTicket ticket = fromJson(json);
-        if (!ticket.memberTokenHash().equals(Tokens.fingerprint(memberToken))) {
+        if (!ticket.memberTokenHash().equals(Tokens.identityHash(memberToken))) {
             throw new ApiException(403, 40301, "确认单与当前登录不一致");
         }
         store.delete(PREFIX + ticketId);

@@ -8,6 +8,8 @@ import com.fasterxml.jackson.datatype.jsr310.ser.LocalDateSerializer;
 import com.fasterxml.jackson.datatype.jsr310.ser.LocalDateTimeSerializer;
 import com.fasterxml.jackson.datatype.jsr310.ser.LocalTimeSerializer;
 import com.booth.common.core.constant.AuthHeaders;
+import com.booth.common.core.security.InMemoryNonceStore;
+import com.booth.common.core.security.NonceStore;
 import com.booth.common.core.security.RequestSigner;
 import com.booth.common.web.handler.GlobalExceptionHandler;
 import com.booth.common.web.security.IdentityFilter;
@@ -36,7 +38,7 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Set;
 
-@AutoConfiguration
+@AutoConfiguration(afterName = "com.booth.common.redis.BoothRedisAutoConfiguration")
 @Import(GlobalExceptionHandler.class)
 public class WebAutoConfiguration {
 
@@ -57,8 +59,16 @@ public class WebAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public RequestSigner requestSigner(@Value("${booth.security.secret}") String secret) {
+    public RequestSigner requestSigner(@Value("${booth.security.secret}") String secret,
+                                       @Value("${booth.security.allow-dev-secret:false}") boolean allowDevSecret) {
+        RequestSigner.assertSecretSafe(secret, allowDevSecret);
         return new RequestSigner(secret);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public NonceStore fallbackNonceStore() {
+        return new InMemoryNonceStore();
     }
 
     @Bean
@@ -67,8 +77,11 @@ public class WebAutoConfiguration {
     }
 
     @Bean
-    public FilterRegistrationBean<IdentityFilter> identityFilter(RequestSigner signer, JsonErrorWriter errorWriter) {
-        FilterRegistrationBean<IdentityFilter> registration = new FilterRegistrationBean<>(new IdentityFilter(signer, errorWriter));
+    public FilterRegistrationBean<IdentityFilter> identityFilter(RequestSigner signer,
+                                                                 JsonErrorWriter errorWriter,
+                                                                 NonceStore nonceStore) {
+        FilterRegistrationBean<IdentityFilter> registration =
+                new FilterRegistrationBean<>(new IdentityFilter(signer, errorWriter, nonceStore));
         registration.addUrlPatterns("/*");
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 100);
         return registration;

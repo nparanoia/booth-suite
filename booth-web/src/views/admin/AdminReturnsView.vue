@@ -30,11 +30,15 @@ async function load() {
 }
 
 async function act(kind: 'approve' | 'reject' | 'receive', id: number) {
+  const defaultNote =
+    kind === 'approve' ? '后台同意退货' : kind === 'reject' ? '不符合退货条件' : '已收到退货并发起退款'
+  const note = window.prompt('请输入处理备注：', defaultNote)
+  if (note === null) return
   busy.value = true
   try {
-    if (kind === 'approve') await adminApi.adminApproveReturn(id, '后台同意')
-    if (kind === 'reject') await adminApi.adminRejectReturn(id, '不符合退货条件')
-    if (kind === 'receive') await adminApi.adminReceiveReturn(id, '已收到退货')
+    if (kind === 'approve') await adminApi.adminApproveReturn(id, note.trim() || defaultNote)
+    if (kind === 'reject') await adminApi.adminRejectReturn(id, note.trim() || defaultNote)
+    if (kind === 'receive') await adminApi.adminReceiveReturn(id, note.trim() || defaultNote)
     ui.toast('已处理')
     await load()
   } catch (e) {

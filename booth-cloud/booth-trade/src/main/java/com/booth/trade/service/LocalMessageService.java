@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.booth.trade.entity.LocalMessage;
 import com.booth.trade.enums.LocalMessageStatus;
+import com.booth.trade.mapper.LocalMessageArchiveMapper;
 import com.booth.trade.mapper.LocalMessageMapper;
 import com.booth.trade.support.TradeMetrics;
 import lombok.extern.slf4j.Slf4j;
@@ -14,11 +15,13 @@ import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -34,19 +37,30 @@ import java.util.concurrent.ConcurrentHashMap;
 public class LocalMessageService {
 
     public static final int MAX_RETRY = 8;
+    public static final long INITIAL_RETRY_DELAY_SECONDS = 15L;
+    private static final int MAX_PURGE_BATCHES = 100;
 
     private final LocalMessageMapper localMessageMapper;
+    private final LocalMessageArchiveMapper localMessageArchiveMapper;
     private final ObjectMapper objectMapper;
     private final RabbitTemplate rabbitTemplate;
     private final TradeMetrics tradeMetrics;
+    private final TransactionTemplate transactionTemplate;
     private final ConcurrentHashMap<String, CompletableFuture<LocalMessageStatus>> inflightConfirms = new ConcurrentHashMap<>();
 
-    public LocalMessageService(LocalMessageMapper localMessageMapper, ObjectMapper objectMapper,
-                               @Lazy RabbitTemplate rabbitTemplate, TradeMetrics tradeMetrics) {
+    @Autowired
+    public LocalMessageService(LocalMessageMapper localMessageMapper,
+                               LocalMessageArchiveMapper localMessageArchiveMapper,
+                               ObjectMapper objectMapper,
+                               @Lazy RabbitTemplate rabbitTemplate,
+                               TradeMetrics tradeMetrics,
+                               TransactionTemplate transactionTemplate) {
         this.localMessageMapper = localMessageMapper;
+        this.localMessageArchiveMapper = localMessageArchiveMapper;
         this.objectMapper = objectMapper;
         this.rabbitTemplate = rabbitTemplate;
         this.tradeMetrics = tradeMetrics;
+        this.transactionTemplate = transactionTemplate;
     }
 
     public CompletableFuture<LocalMessageStatus> registerConfirm(String messageId) {
@@ -84,7 +98,7 @@ public class LocalMessageService {
         message.setDelayMs(delayMs);
         message.setStatus(LocalMessageStatus.PENDING);
         message.setRetryCount(0);
-        message.setNextRetryTime(LocalDateTime.now());
+        message.setNextRetryTime(LocalDateTime.now().plusSeconds(INITIAL_RETRY_DELAY_SECONDS));
         localMessageMapper.insert(message);
         Long id = message.getId();
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -121,15 +135,31 @@ public class LocalMessageService {
         }
     }
 
+    public void markNacked(String messageId, String cause) {
+        if (messageId == null) {
+            return;
+        }
+        String error = truncateError(cause, "Broker NACK");
+        int updated = localMessageMapper.update(null, Wrappers.<LocalMessage>lambdaUpdate()
+                .set(LocalMessage::getLastError, error)
+                .set(LocalMessage::getNextRetryTime, LocalDateTime.now().plusSeconds(2))
+                .eq(LocalMessage::getMessageId, messageId)
+                .eq(LocalMessage::getStatus, LocalMessageStatus.PENDING));
+        if (updated == 1) {
+            log.warn("消息被 Broker NACK，等待重投，messageId={}，原因={}", messageId, error);
+        }
+        CompletableFuture<LocalMessageStatus> waiter = inflightConfirms.remove(messageId);
+        if (waiter != null) {
+            waiter.complete(LocalMessageStatus.PENDING);
+        }
+    }
+
     /** 确认回调只能从待确认改成已确认，不能把无法路由改回去。return 则相反，已确认也要改成无法路由。 */
     public void markUnroutable(String messageId, String reason) {
         if (messageId == null) {
             return;
         }
-        String error = reason == null || reason.isBlank() ? "无法路由" : reason;
-        if (error.length() > 500) {
-            error = error.substring(0, 500);
-        }
+        String error = truncateError(reason, "无法路由");
         int updated = localMessageMapper.update(null, Wrappers.<LocalMessage>lambdaUpdate()
                 .set(LocalMessage::getStatus, LocalMessageStatus.ROUTE_FAILED)
                 .set(LocalMessage::getLastError, error)
@@ -193,6 +223,16 @@ public class LocalMessageService {
             rabbitTemplate.send(message.getExchange(), message.getRoutingKey(), amqp, new CorrelationData(message.getMessageId()));
         } catch (RuntimeException e) {
             log.warn("投递本地消息失败，messageId={}", message.getMessageId(), e);
+            String error = truncateError(e.getMessage(), "投递异常");
+            var update = Wrappers.<LocalMessage>lambdaUpdate()
+                    .set(LocalMessage::getLastError, error)
+                    .eq(LocalMessage::getId, message.getId())
+                    .eq(LocalMessage::getStatus, LocalMessageStatus.PENDING);
+            if (message.getRetryCount() == null || message.getRetryCount() == 0) {
+                update.set(LocalMessage::getNextRetryTime, LocalDateTime.now().plusSeconds(2))
+                        .eq(LocalMessage::getRetryCount, 0);
+            }
+            localMessageMapper.update(null, update);
         }
     }
 
@@ -200,6 +240,24 @@ public class LocalMessageService {
         int days = Math.max(1, retentionDays);
         int limit = Math.min(Math.max(batchLimit, 1), 1000);
         LocalDateTime cutoff = LocalDateTime.now().minusDays(days);
+        int totalDeleted = 0;
+        for (int batch = 0; batch < MAX_PURGE_BATCHES; batch++) {
+            Integer deleted = transactionTemplate.execute(status -> purgeOneBatch(cutoff, limit));
+            if (deleted == null || deleted == 0) {
+                break;
+            }
+            totalDeleted += deleted;
+            if (deleted < limit) {
+                break;
+            }
+        }
+        if (totalDeleted > 0) {
+            log.info("归档并清理已确认本地消息历史记录，数量={}，保留天数={}", totalDeleted, days);
+        }
+        return totalDeleted;
+    }
+
+    private int purgeOneBatch(LocalDateTime cutoff, int limit) {
         List<Long> ids = localMessageMapper.selectList(Wrappers.<LocalMessage>lambdaQuery()
                         .select(LocalMessage::getId)
                         .eq(LocalMessage::getStatus, LocalMessageStatus.CONFIRMED)
@@ -212,13 +270,15 @@ public class LocalMessageService {
         if (ids.isEmpty()) {
             return 0;
         }
-        int deleted = localMessageMapper.delete(Wrappers.<LocalMessage>lambdaQuery()
+        localMessageArchiveMapper.archiveConfirmedByIds(ids);
+        return localMessageMapper.delete(Wrappers.<LocalMessage>lambdaQuery()
                 .in(LocalMessage::getId, ids)
                 .eq(LocalMessage::getStatus, LocalMessageStatus.CONFIRMED));
-        if (deleted > 0) {
-            log.info("清理已确认本地消息历史记录，数量={}，保留天数={}", deleted, days);
-        }
-        return deleted;
+    }
+
+    private static String truncateError(String raw, String fallback) {
+        String error = raw == null || raw.isBlank() ? fallback : raw;
+        return error.length() > 500 ? error.substring(0, 500) : error;
     }
 
     private static long backoffSeconds(int retryCount) {

@@ -1,9 +1,9 @@
 package com.booth.trade.service;
 
 import com.booth.common.core.exception.BizException;
-import com.booth.trade.enums.LocalMessageStatus;
 import com.booth.trade.error.TradeErrorCode;
 import com.booth.trade.support.SeckillKeys;
+import com.booth.trade.support.SeckillOrderMessage;
 import com.booth.trade.support.TradeMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,7 +14,6 @@ import org.springframework.data.redis.core.ValueOperations;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -24,6 +23,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,7 +34,7 @@ class SeckillBuyServiceTest {
 
     private SeckillAdminService adminService;
     private SeckillReservationService reservationService;
-    private LocalMessageService localMessageService;
+    private SeckillDispatchService dispatchService;
     private StringRedisTemplate redis;
     private ValueOperations<String, String> values;
     private HashOperations<String, Object, Object> hashes;
@@ -45,14 +45,14 @@ class SeckillBuyServiceTest {
     void setUp() {
         adminService = mock(SeckillAdminService.class);
         reservationService = mock(SeckillReservationService.class);
-        localMessageService = mock(LocalMessageService.class);
+        dispatchService = mock(SeckillDispatchService.class);
         redis = mock(StringRedisTemplate.class);
         values = mock(ValueOperations.class);
         hashes = mock(HashOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         when(redis.opsForHash()).thenReturn(hashes);
-        service = new SeckillBuyService(adminService, reservationService, localMessageService,
-                redis, new TradeMetrics(new SimpleMeterRegistry()), 50L);
+        service = new SeckillBuyService(adminService, reservationService, dispatchService,
+                redis, new TradeMetrics(new SimpleMeterRegistry()));
     }
 
     @Test
@@ -80,7 +80,7 @@ class SeckillBuyServiceTest {
     }
 
     @Test
-    void buyRejectsOnLuaWithoutTouchingDbOrLocalMessage() {
+    void buyRejectsOnLuaWithoutTouchingDbOrDispatch() {
         when(values.getAndDelete(SeckillKeys.path(1L, 10L))).thenReturn("p1", "p2", "p3");
         when(reservationService.reserve(10L, 1L, 1)).thenReturn(-4L, -3L, -2L);
 
@@ -92,50 +92,30 @@ class SeckillBuyServiceTest {
                 assertThrows(BizException.class, () -> service.buy(10L, 1L, "p3", 1, 9L)).getErrorCode());
 
         verifyNoInteractions(adminService);
-        verifyNoInteractions(localMessageService);
+        verifyNoInteractions(dispatchService);
     }
 
     @Test
-    void buySucceedsImmediatelyWhenConfirmedWithoutDbPolling() {
+    void buyQueuesAndDispatchesAsynchronouslyWithoutBlockingOrDbWrites() {
         when(values.getAndDelete(SeckillKeys.path(1L, 10L))).thenReturn("p1");
         when(reservationService.reserve(10L, 1L, 1)).thenReturn(1L);
-        CompletableFuture<LocalMessageStatus> confirmed = CompletableFuture.completedFuture(LocalMessageStatus.CONFIRMED);
-        when(localMessageService.registerConfirm(anyString())).thenReturn(confirmed);
 
         String requestId = service.buy(10L, 1L, "p1", 1, 9L);
 
         assertNotNull(requestId);
-        verify(localMessageService).saveWithId(anyString(), anyString(), eq(requestId), anyString(), anyString(), any(), eq(0L));
-        verify(localMessageService).unregisterConfirm(anyString(), eq(confirmed));
-        verify(localMessageService, never()).findByMessageId(anyString());
+        verify(reservationService).queue(eq(requestId), eq(1L), eq(10L), eq(1), anyString());
+        verify(dispatchService).enqueueAndSend(any(SeckillOrderMessage.class));
         verify(reservationService, never()).abortAndRevert(anyString(), anyLong(), anyLong(), anyInt());
     }
 
     @Test
-    void buyAbortsAndRevertsWhenRouteFailed() {
+    void buyAbortsAndRevertsWhenDispatchEnqueueThrows() {
         when(values.getAndDelete(SeckillKeys.path(1L, 10L))).thenReturn("p1");
         when(reservationService.reserve(10L, 1L, 1)).thenReturn(1L);
-        CompletableFuture<LocalMessageStatus> failed = CompletableFuture.completedFuture(LocalMessageStatus.ROUTE_FAILED);
-        when(localMessageService.registerConfirm(anyString())).thenReturn(failed);
+        doThrow(new RuntimeException("redis down")).when(dispatchService).enqueueAndSend(any());
 
-        BizException ex = assertThrows(BizException.class, () -> service.buy(10L, 1L, "p1", 1, 9L));
+        assertThrows(RuntimeException.class, () -> service.buy(10L, 1L, "p1", 1, 9L));
 
-        assertEquals(TradeErrorCode.SECKILL_QUEUE_FAILED, ex.getErrorCode());
         verify(reservationService).abortAndRevert(anyString(), eq(1L), eq(10L), eq(1));
-        verify(localMessageService).unregisterConfirm(anyString(), eq(failed));
-    }
-
-    @Test
-    void buyDoesNotRevertWhenConfirmTimesOut() {
-        when(values.getAndDelete(SeckillKeys.path(1L, 10L))).thenReturn("p1");
-        when(reservationService.reserve(10L, 1L, 1)).thenReturn(1L);
-        CompletableFuture<LocalMessageStatus> pending = new CompletableFuture<>();
-        when(localMessageService.registerConfirm(anyString())).thenReturn(pending);
-
-        String requestId = service.buy(10L, 1L, "p1", 1, 9L);
-
-        assertNotNull(requestId);
-        verify(reservationService, never()).abortAndRevert(anyString(), anyLong(), anyLong(), anyInt());
-        verify(localMessageService).unregisterConfirm(anyString(), eq(pending));
     }
 }

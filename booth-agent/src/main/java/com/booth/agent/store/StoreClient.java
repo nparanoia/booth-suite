@@ -13,6 +13,7 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * 经 booth-cloud 网关调用前台接口。透传会员 Bearer，由网关鉴权。
@@ -68,6 +69,39 @@ public class StoreClient implements StoreApi {
                 .body(body)));
     }
 
+    @Override
+    public JsonNode listOrders(String token, String status, int pageSize) {
+        int clamped = Math.max(1, Math.min(10, pageSize));
+        String normalizedStatus = status == null || status.isBlank() ? null : status.trim();
+        return StoreErrors.unwrap(exchange(token, client -> client.get()
+                .uri(uriBuilder -> uriBuilder.path("/trade/app/orders")
+                        .queryParam("pageNum", 1)
+                        .queryParam("pageSize", clamped)
+                        .queryParamIfPresent("status", Optional.ofNullable(normalizedStatus))
+                        .build())));
+    }
+
+    @Override
+    public JsonNode searchProducts(String keyword, int pageSize) {
+        int clamped = Math.max(1, Math.min(8, pageSize));
+        String normalizedKeyword = keyword == null || keyword.isBlank() ? null : keyword.trim();
+        return StoreErrors.unwrap(exchangePublic(client -> client.get()
+                .uri(uriBuilder -> uriBuilder.path("/product/open/products")
+                        .queryParam("pageNum", 1)
+                        .queryParam("pageSize", clamped)
+                        .queryParamIfPresent("keyword", Optional.ofNullable(normalizedKeyword))
+                        .build())));
+    }
+
+    @Override
+    public JsonNode getProductDetail(long productId) {
+        if (productId <= 0) {
+            throw ToolExecutionException.ready(ToolErrorKind.PARAM, 400, "商品 id 必须是正整数");
+        }
+        return StoreErrors.unwrap(exchangePublic(client -> client.get()
+                .uri("/product/open/products/" + productId)));
+    }
+
     private JsonNode exchange(String token, RequestCaller caller) {
         try {
             return caller.call(restClient)
@@ -79,7 +113,21 @@ public class StoreClient implements StoreApi {
         } catch (ResourceAccessException exception) {
             throw StoreErrors.access(exception);
         } catch (RestClientException exception) {
-            throw ToolExecutionException.booth(ToolErrorKind.REJECTED, 502, "商城返回无法识别");
+            throw ToolExecutionException.booth(ToolErrorKind.UNAVAILABLE, 502, "商城返回无法识别");
+        }
+    }
+
+    private JsonNode exchangePublic(RequestCaller caller) {
+        try {
+            return caller.call(restClient)
+                    .retrieve()
+                    .body(JsonNode.class);
+        } catch (RestClientResponseException exception) {
+            throw StoreErrors.response(exception);
+        } catch (ResourceAccessException exception) {
+            throw StoreErrors.access(exception);
+        } catch (RestClientException exception) {
+            throw ToolExecutionException.booth(ToolErrorKind.UNAVAILABLE, 502, "商城返回无法识别");
         }
     }
 

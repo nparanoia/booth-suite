@@ -22,7 +22,6 @@ import org.springframework.data.redis.core.ValueOperations;
 
 import java.math.BigDecimal;
 import java.util.List;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -73,8 +72,8 @@ class OrderCommandServiceTest {
     @Test
     void submitHappyPathExecutesForwardPipeline() {
         stubBaseData(1000);
-        when(couponService.lockForOrder(eq(1L), eq(88L), anyString(), any(), any(), any()))
-                .thenReturn(new BigDecimal("10.00"));
+        when(couponService.lockForOrder(eq(1L), eq(88L), anyString(), anyList()))
+                .thenReturn(new CouponService.CouponSelection(new BigDecimal("10.00"), null));
         when(integrationInnerClient.deduct(eq(1L), any())).thenReturn(Result.ok());
         when(stockInnerClient.lock(any())).thenReturn(Result.ok());
 
@@ -82,7 +81,7 @@ class OrderCommandServiceTest {
 
         assertNotNull(orderSn);
         InOrder order = inOrder(couponService, integrationInnerClient, stockInnerClient, orderStoreService);
-        order.verify(couponService).lockForOrder(eq(1L), eq(88L), eq(orderSn), any(), eq(Set.of(5L)), eq(Set.of(10L)));
+        order.verify(couponService).lockForOrder(eq(1L), eq(88L), eq(orderSn), anyList());
         order.verify(integrationInnerClient).deduct(eq(1L), any());
         order.verify(stockInnerClient).lock(any());
         order.verify(orderStoreService).save(any(), anyList(), anyList());
@@ -104,8 +103,8 @@ class OrderCommandServiceTest {
     @Test
     void storeSaveFailureCompensatesInReverseOrder() {
         stubBaseData(1000);
-        when(couponService.lockForOrder(eq(1L), eq(88L), anyString(), any(), any(), any()))
-                .thenReturn(new BigDecimal("10.00"));
+        when(couponService.lockForOrder(eq(1L), eq(88L), anyString(), anyList()))
+                .thenReturn(new CouponService.CouponSelection(new BigDecimal("10.00"), null));
         when(integrationInnerClient.deduct(eq(1L), any())).thenReturn(Result.ok());
         when(stockInnerClient.lock(any())).thenReturn(Result.ok());
         when(stockInnerClient.release(any())).thenReturn(Result.ok());
@@ -123,8 +122,8 @@ class OrderCommandServiceTest {
     @Test
     void stockLockFailureStillCompensatesStockPointsAndCoupon() {
         stubBaseData(1000);
-        when(couponService.lockForOrder(eq(1L), eq(88L), anyString(), any(), any(), any()))
-                .thenReturn(new BigDecimal("10.00"));
+        when(couponService.lockForOrder(eq(1L), eq(88L), anyString(), anyList()))
+                .thenReturn(new CouponService.CouponSelection(new BigDecimal("10.00"), null));
         when(integrationInnerClient.deduct(eq(1L), any())).thenReturn(Result.ok());
         when(stockInnerClient.lock(any())).thenThrow(new RuntimeException("timeout"));
         when(stockInnerClient.release(any())).thenReturn(Result.ok());
@@ -140,8 +139,8 @@ class OrderCommandServiceTest {
     @Test
     void pointDeductFailureCompensatesPointsAndCouponWithoutReleasingStock() {
         stubBaseData(1000);
-        when(couponService.lockForOrder(eq(1L), eq(88L), anyString(), any(), any(), any()))
-                .thenReturn(new BigDecimal("10.00"));
+        when(couponService.lockForOrder(eq(1L), eq(88L), anyString(), anyList()))
+                .thenReturn(new CouponService.CouponSelection(new BigDecimal("10.00"), null));
         when(integrationInnerClient.deduct(eq(1L), any())).thenThrow(new RuntimeException("rpc error"));
         when(integrationInnerClient.refund(eq(1L), any())).thenReturn(Result.ok());
 
@@ -155,8 +154,8 @@ class OrderCommandServiceTest {
     @Test
     void stockReleaseFailureDoesNotAbortPointAndCouponCompensation() {
         stubBaseData(1000);
-        when(couponService.lockForOrder(eq(1L), eq(88L), anyString(), any(), any(), any()))
-                .thenReturn(new BigDecimal("10.00"));
+        when(couponService.lockForOrder(eq(1L), eq(88L), anyString(), anyList()))
+                .thenReturn(new CouponService.CouponSelection(new BigDecimal("10.00"), null));
         when(integrationInnerClient.deduct(eq(1L), any())).thenReturn(Result.ok());
         when(stockInnerClient.lock(any())).thenReturn(Result.ok());
         doThrow(new RuntimeException("db down")).when(orderStoreService).save(any(), anyList(), anyList());

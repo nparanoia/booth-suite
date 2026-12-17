@@ -1,0 +1,9 @@
+target/
+.pg/
+.pgdata/
+.env
+.env.*
+*.log
+.git/
+.idea/
+*.iml

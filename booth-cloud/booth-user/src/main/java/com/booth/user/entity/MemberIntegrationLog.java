@@ -18,4 +18,5 @@ public class MemberIntegrationLog extends BaseCreateEntity {
     private String bizType;
     private String bizNo;
     private String note;
+    private Boolean reconciled;
 }

@@ -85,6 +85,7 @@ class IntegrationServiceTest {
                 IntegrationService.ORDER_REFUND.equals(log.getBizType())
                         && log.getChangeAmount() == 30 && log.getBalanceAfter() == 90));
         verify(memberMapper).update(isNull(), any());
+        verify(logMapper).update(isNull(), any());
     }
 
     @Test

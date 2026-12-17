@@ -36,7 +36,7 @@ public class SeckillScheduleTask {
         warmupService.warmupDue();
     }
 
-    @Scheduled(fixedDelay = 30_000, initialDelay = 20_000)
+    @Scheduled(fixedDelay = 10_000, initialDelay = 10_000)
     public void repair() {
         repairService.repairUndelivered();
     }

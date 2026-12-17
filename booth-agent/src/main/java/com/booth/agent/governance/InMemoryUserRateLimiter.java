@@ -32,7 +32,7 @@ public class InMemoryUserRateLimiter implements UserRateLimiter {
 
     @Override
     public Lease acquire(String memberToken) {
-        String key = Tokens.fingerprint(memberToken);
+        String key = Tokens.identityHash(memberToken);
         long now = System.currentTimeMillis();
         Deque<Long> window = windows.computeIfAbsent(key, k -> new ArrayDeque<>());
         synchronized (window) {

@@ -52,6 +52,7 @@ public class OrderAppController {
     @PostMapping
     public Result<String> submit(@RequestHeader(AuthHeaders.MEMBER_ID) Long memberId,
                                  @Valid @RequestBody OrderSubmitRequest request) {
+        long started = System.nanoTime();
         try {
             String orderSn = orderCommandService.submit(memberId, request);
             tradeMetrics.orderPlaced();
@@ -59,6 +60,8 @@ public class OrderAppController {
         } catch (RuntimeException e) {
             tradeMetrics.orderFailed();
             throw e;
+        } finally {
+            tradeMetrics.recordOrderCreateDuration(System.nanoTime() - started);
         }
     }
 

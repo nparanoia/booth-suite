@@ -24,12 +24,16 @@ import com.booth.agent.ops.OpsMetrics;
 import com.booth.agent.session.SessionService;
 import com.booth.agent.trace.TraceService;
 import com.booth.agent.tool.AgentTool;
+import com.booth.agent.tool.CalculateTool;
+import com.booth.agent.tool.GetProductDetailTool;
+import com.booth.agent.tool.ListOrdersTool;
 import com.booth.agent.tool.ListReturnsTool;
 import com.booth.agent.tool.PrepareCancelTool;
 import com.booth.agent.tool.PrepareChangeAddressTool;
 import com.booth.agent.tool.PrepareReturnTool;
 import com.booth.agent.tool.QueryOrderTool;
 import com.booth.agent.tool.SearchPolicyTool;
+import com.booth.agent.tool.SearchProductsTool;
 import com.booth.agent.tool.ToolExecutor;
 import com.booth.agent.tool.ToolRegistry;
 import com.booth.agent.tool.TransferHumanTool;
@@ -123,11 +127,15 @@ public final class Harness {
         writes = new WriteActionService(confirm, writeActions, fakeStore, session, traces, properties, mapper);
         List<AgentTool> tools = List.of(
                 new QueryOrderTool(fakeStore),
+                new ListOrdersTool(fakeStore),
                 new ListReturnsTool(fakeStore),
+                new SearchProductsTool(fakeStore),
+                new GetProductDetailTool(fakeStore),
+                new CalculateTool(),
                 new PrepareReturnTool(fakeStore, confirm, properties),
                 new PrepareCancelTool(fakeStore, confirm, properties),
                 new PrepareChangeAddressTool(fakeStore, confirm, properties, mapper),
-                new TransferHumanTool(properties),
+                new TransferHumanTool(properties, session),
                 new SearchPolicyTool(knowledge)
         );
         registry = new ToolRegistry(tools);

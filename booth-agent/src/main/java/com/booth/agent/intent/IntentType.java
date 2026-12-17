@@ -5,6 +5,10 @@ public enum IntentType {
     POLICY,
     /** 查询订单 / 物流字段 */
     ORDER_QUERY,
+    /** 查看最近订单列表（免单号发现） */
+    ORDER_LIST,
+    /** 售前商品检索 / 规格库存咨询 */
+    PRODUCT_QUERY,
     /** 申请售后（需确认） */
     AFTER_SALE,
     /** 查我的售后单 */

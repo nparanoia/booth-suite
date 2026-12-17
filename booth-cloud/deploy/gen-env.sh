@@ -18,17 +18,20 @@ fi
 
 token="$(openssl rand -base64 32 | tr -d '\n')"
 identity="$(openssl rand -hex 16)"
+security_secret="$(openssl rand -hex 32)"
 
-awk -v token="$token" -v identity="$identity" '
+awk -v token="$token" -v identity="$identity" -v sec="$security_secret" '
   /^[[:space:]]*NACOS_AUTH_TOKEN[[:space:]]*=/ { print "NACOS_AUTH_TOKEN=" token; next }
   /^[[:space:]]*NACOS_AUTH_IDENTITY_VALUE[[:space:]]*=/ { print "NACOS_AUTH_IDENTITY_VALUE=" identity; next }
   /^[[:space:]]*BOOTH_PAY_MOCK_ENABLED[[:space:]]*=/ { print "BOOTH_PAY_MOCK_ENABLED=true"; next }
-  /^[[:space:]]*BOOTH_PAY_ALLOW_DEV_SECRET[[:space:]]*=/ { print "BOOTH_PAY_ALLOW_DEV_SECRET=true"; next }
+  /^[[:space:]]*BOOTH_PAY_ALLOW_DEV_SECRET[[:space:]]*=/ { print "BOOTH_PAY_ALLOW_DEV_SECRET=false"; next }
+  /^[[:space:]]*BOOTH_SECURITY_ALLOW_DEV_SECRET[[:space:]]*=/ { print "BOOTH_SECURITY_ALLOW_DEV_SECRET=false"; next }
+  /^[[:space:]]*BOOTH_SECURITY_SECRET[[:space:]]*=/ { print "BOOTH_SECURITY_SECRET=" sec; next }
   /^[[:space:]]*API_DOCS_ENABLED[[:space:]]*=/ { print "API_DOCS_ENABLED=true"; next }
   /^[[:space:]]*MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE[[:space:]]*=/ { print "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info"; next }
   { print }
 ' "$EXAMPLE" > "$TARGET"
 
 echo "已写入 $TARGET"
-echo "NACOS_AUTH_TOKEN 与 NACOS_AUTH_IDENTITY_VALUE 已随机生成；勿提交到 Git。"
+echo "NACOS_AUTH_TOKEN、NACOS_AUTH_IDENTITY_VALUE 与 BOOTH_SECURITY_SECRET 已随机生成；勿提交到 Git。"
 echo "本机演示已默认打开：Mock 支付 + API 文档。Actuator 仍仅 health,info。"

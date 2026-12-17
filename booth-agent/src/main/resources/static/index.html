@@ -45,10 +45,10 @@
       margin-bottom: 14px;
     }
     label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 4px; }
-    input, textarea, button {
+    input, textarea, select, button {
       font: inherit;
     }
-    input, textarea {
+    input, textarea, select {
       width: 100%;
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -128,10 +128,16 @@
       </div>
       <button id="loginBtn" type="button">登录</button>
     </div>
-    <div class="row" style="margin-top:10px; grid-template-columns: 1fr;">
+    <div class="row" style="margin-top:10px; grid-template-columns: 1fr 1fr;">
       <div>
         <label>会话 ID（可固定，方便多轮）</label>
         <input id="conversationId" />
+      </div>
+      <div>
+        <label>模型渠道</label>
+        <select id="providerSelect">
+          <option value="">跟随系统默认</option>
+        </select>
       </div>
     </div>
     <p class="meta" id="authMeta">还没登录</p>
@@ -170,6 +176,41 @@
     return div;
   }
 
+  async function loadModels() {
+    const select = document.getElementById("providerSelect");
+    try {
+      const res = await fetch(agentBase() + "/app/chat/models");
+      const json = await res.json();
+      if (!res.ok || json.code !== 0 || !json.data) return;
+      const catalog = json.data;
+      select.innerHTML = "";
+      const defaultOpt = document.createElement("option");
+      defaultOpt.value = "";
+      if (catalog.enabled && catalog.activeProvider) {
+        const failoverNote = catalog.fallbackEnabled ? "，支持自动容灾" : "";
+        defaultOpt.textContent = "跟随系统默认（当前: " + catalog.activeProvider + "/" + (catalog.activeModel || "") + failoverNote + "）";
+      } else {
+        defaultOpt.textContent = "未启用大模型（规则降级）";
+      }
+      select.appendChild(defaultOpt);
+      for (const p of (catalog.providers || [])) {
+        const group = document.createElement("optgroup");
+        group.label = (p.label || p.id) + " (" + p.id + ")";
+        const modelList = (p.models && p.models.length) ? p.models : [p.model];
+        for (const m of modelList) {
+          if (!m) continue;
+          const opt = document.createElement("option");
+          opt.value = p.id + "::" + m;
+          opt.textContent = (p.label || p.id) + " · " + m;
+          group.appendChild(opt);
+        }
+        select.appendChild(group);
+      }
+    } catch (_) {
+      // 模型列表拉取失败时保留默认选项
+    }
+  }
+
   async function login() {
     const username = document.getElementById("username").value.trim();
     const password = document.getElementById("password").value;
@@ -203,6 +244,13 @@
     let body = "";
     document.getElementById("sendBtn").disabled = true;
     try {
+      const reqBody = { message, conversationId: state.conversationId };
+      const selected = document.getElementById("providerSelect").value;
+      if (selected && selected.includes("::")) {
+        const [provider, model] = selected.split("::", 2);
+        reqBody.provider = provider;
+        reqBody.model = model;
+      }
       const res = await fetch(agentBase() + "/app/chat/stream", {
         method: "POST",
         headers: {
@@ -210,7 +258,7 @@
           Authorization: "Bearer " + state.token,
           Accept: "text/event-stream",
         },
-        body: JSON.stringify({ message, conversationId: state.conversationId }),
+        body: JSON.stringify(reqBody),
       });
       if (!res.ok) {
         bot.textContent = "请求失败：" + res.status;
@@ -251,6 +299,13 @@
             bot.textContent = payload.reply || body || bot.textContent;
             if (payload.confirm && payload.confirm.ticketId) {
               addConfirmCard(payload.confirm);
+            }
+            if (payload.debug && payload.debug.providerUsed) {
+              let modelTip = "模型：" + payload.debug.providerUsed + " / " + (payload.debug.modelUsed || "");
+              if (payload.debug.providerFailoverFrom) {
+                modelTip += "（由 " + payload.debug.providerFailoverFrom + " 自动容灾切换）";
+              }
+              addBubble(modelTip, "sys");
             }
             if (payload.sources && payload.sources.length) {
               addBubble("来源：" + payload.sources.join(", "), "sys");
@@ -344,6 +399,7 @@
       send();
     }
   });
+  loadModels();
 </script>
 </body>
 </html>

@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.booth.trade.entity.LocalMessage;
 import com.booth.trade.enums.LocalMessageStatus;
+import com.booth.trade.mapper.LocalMessageArchiveMapper;
 import com.booth.trade.mapper.LocalMessageMapper;
 import com.booth.trade.support.TradeMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -12,13 +13,18 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -28,17 +34,20 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class LocalMessageServiceTest {
 
     private LocalMessageMapper mapper;
+    private LocalMessageArchiveMapper archiveMapper;
     private RabbitTemplate rabbitTemplate;
     private SimpleMeterRegistry meterRegistry;
     private TradeMetrics tradeMetrics;
@@ -48,10 +57,18 @@ class LocalMessageServiceTest {
     void setUp() {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), LocalMessage.class);
         mapper = mock(LocalMessageMapper.class);
+        archiveMapper = mock(LocalMessageArchiveMapper.class);
         rabbitTemplate = mock(RabbitTemplate.class);
         meterRegistry = new SimpleMeterRegistry();
         tradeMetrics = new TradeMetrics(meterRegistry);
-        service = new LocalMessageService(mapper, new ObjectMapper(), rabbitTemplate, tradeMetrics);
+
+        TransactionTemplate txTemplate = mock(TransactionTemplate.class);
+        when(txTemplate.execute(any())).thenAnswer(inv -> {
+            TransactionCallback<?> cb = inv.getArgument(0);
+            return cb.doInTransaction(mock(TransactionStatus.class));
+        });
+
+        service = new LocalMessageService(mapper, archiveMapper, new ObjectMapper(), rabbitTemplate, tradeMetrics, txTemplate);
     }
 
     @AfterEach
@@ -62,7 +79,7 @@ class LocalMessageServiceTest {
     }
 
     @Test
-    void saveInsideTransactionSendsOnlyAfterCommit() {
+    void saveInsideTransactionSetsGracePeriodAndSendsOnlyAfterCommit() {
         TransactionSynchronizationManager.initSynchronization();
         doAnswer(inv -> {
             LocalMessage m = inv.getArgument(0);
@@ -80,10 +97,16 @@ class LocalMessageServiceTest {
         persisted.setStatus(LocalMessageStatus.PENDING);
         when(mapper.selectById(42L)).thenReturn(persisted);
 
+        LocalDateTime before = LocalDateTime.now();
         String messageId = service.save("ORDER_TIMEOUT", "ORD1", "booth.order.delay", "order.timeout",
                 Map.of("orderSn", "ORD1"), 60000L);
         assertNotNull(messageId);
         verify(rabbitTemplate, never()).send(any(), any(), any(), any());
+
+        ArgumentCaptor<LocalMessage> inserted = ArgumentCaptor.forClass(LocalMessage.class);
+        verify(mapper).insert(inserted.capture());
+        assertTrue(inserted.getValue().getNextRetryTime().isAfter(before.plusSeconds(10)),
+                "首次投递应设置重试宽限期避免与定时轮询抢跑");
 
         for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
             sync.afterCommit();
@@ -93,11 +116,15 @@ class LocalMessageServiceTest {
     }
 
     @Test
-    void markConfirmedAndUnroutableUpdateStatus() {
+    void markConfirmedNackedAndUnroutableUpdateStatusAndWakeWaiters() {
         when(mapper.update(isNull(), any())).thenReturn(1);
+        CompletableFuture<LocalMessageStatus> nackWaiter = service.registerConfirm("m-nack");
         service.markConfirmed("m1");
+        service.markNacked("m-nack", "channel closed");
         service.markUnroutable("m2", "x".repeat(600));
-        verify(mapper, org.mockito.Mockito.times(2)).update(isNull(), any());
+
+        assertEquals(LocalMessageStatus.PENDING, nackWaiter.getNow(null));
+        verify(mapper, times(3)).update(isNull(), any());
     }
 
     @Test
@@ -137,24 +164,33 @@ class LocalMessageServiceTest {
         service.unregisterConfirm("m-late", unflipped);
         service.markUnroutable("m-late", "NO_ROUTE");
         assertFalse(unflipped.isDone());
-        assertTrue(true);
     }
 
     @Test
-    void purgeConfirmedBeforeDeletesExpiredBatchAndSkipsWhenEmpty() {
+    void purgeConfirmedBeforeArchivesAndLoopsAcrossBatches() {
         when(mapper.selectList(any())).thenReturn(List.of());
         assertEquals(0, service.purgeConfirmedBefore(7, 500));
+        verify(archiveMapper, never()).archiveConfirmedByIds(anyList());
         verify(mapper, never()).delete(any());
 
-        LocalMessage m1 = pending(10L, "m-10", 0);
-        m1.setStatus(LocalMessageStatus.CONFIRMED);
-        LocalMessage m2 = pending(11L, "m-11", 0);
-        m2.setStatus(LocalMessageStatus.CONFIRMED);
-        when(mapper.selectList(any())).thenReturn(List.of(m1, m2));
-        when(mapper.delete(any())).thenReturn(2);
+        List<LocalMessage> fullBatch = new ArrayList<>();
+        for (long i = 1; i <= 500; i++) {
+            LocalMessage m = pending(i, "m-" + i, 0);
+            m.setStatus(LocalMessageStatus.CONFIRMED);
+            fullBatch.add(m);
+        }
+        LocalMessage m501 = pending(501L, "m-501", 0);
+        m501.setStatus(LocalMessageStatus.CONFIRMED);
+        LocalMessage m502 = pending(502L, "m-502", 0);
+        m502.setStatus(LocalMessageStatus.CONFIRMED);
 
-        assertEquals(2, service.purgeConfirmedBefore(7, 500));
-        verify(mapper).delete(any());
+        when(mapper.selectList(any())).thenReturn(fullBatch, List.of(m501, m502));
+        when(archiveMapper.archiveConfirmedByIds(anyList())).thenReturn(500, 2);
+        when(mapper.delete(any())).thenReturn(500, 2);
+
+        assertEquals(502, service.purgeConfirmedBefore(7, 500));
+        verify(archiveMapper, times(2)).archiveConfirmedByIds(anyList());
+        verify(mapper, times(2)).delete(any());
     }
 
     private static LocalMessage pending(long id, String messageId, int retryCount) {

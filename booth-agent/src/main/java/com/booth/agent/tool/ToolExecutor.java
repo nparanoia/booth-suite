@@ -7,14 +7,21 @@ import com.booth.agent.common.ToolErrorKind;
 import com.booth.agent.common.ToolExecutionException;
 import com.booth.agent.config.BoothAgentProperties;
 import com.booth.agent.intent.IntentRouter;
+import com.booth.agent.trace.TraceMask;
+import com.booth.agent.write.WriteCircuitState;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -37,16 +44,29 @@ public class ToolExecutor {
 
     private final ToolRegistry registry;
     private final ObjectMapper objectMapper;
-    private final BoothAgentProperties properties;
+    private final WriteCircuitState circuitState;
     private final int maxSteps;
     private final int timeoutRetries;
     private final long toolTimeoutMs;
     private final ExecutorService pool;
 
     public ToolExecutor(ToolRegistry registry, ObjectMapper objectMapper, BoothAgentProperties properties) {
+        this(registry, objectMapper, properties, new WriteCircuitState(properties));
+    }
+
+    @Autowired
+    public ToolExecutor(ToolRegistry registry, ObjectMapper objectMapper, BoothAgentProperties properties,
+                        ObjectProvider<WriteCircuitState> circuitStateProvider) {
+        this(registry, objectMapper, properties,
+                circuitStateProvider == null ? new WriteCircuitState(properties)
+                        : circuitStateProvider.getIfAvailable(() -> new WriteCircuitState(properties)));
+    }
+
+    public ToolExecutor(ToolRegistry registry, ObjectMapper objectMapper, BoothAgentProperties properties,
+                        WriteCircuitState circuitState) {
         this.registry = registry;
         this.objectMapper = objectMapper;
-        this.properties = properties;
+        this.circuitState = circuitState != null ? circuitState : new WriteCircuitState(properties);
         this.maxSteps = properties.agent().maxToolSteps();
         this.timeoutRetries = properties.agent().timeoutRetries();
         this.toolTimeoutMs = properties.agent().governance().toolTimeout().toMillis();
@@ -77,15 +97,15 @@ public class ToolExecutor {
     }
 
     public StepLog run(TurnGuard guard, String name, Map<String, Object> arguments, ToolContext context) {
-        Map<String, Object> args = sanitize(arguments);
-        String signature = signature(name, args);
+        AgentTool tool = registry.find(name);
+        Map<String, Object> args = sanitize(tool, arguments);
+        String signature = signature(tool, name, args);
         if (guard.seen(signature)) {
             if (!guard.tryAcquire()) {
                 return maxSteps(name, args);
             }
             return StepLog.stop(name, args, ToolErrorKind.SAME_ARGS.name(), 0, false, true, ToolMessages.sameArgs());
         }
-        AgentTool tool = registry.find(name);
         if (tool == null) {
             guard.markFailed(signature);
             if (!guard.tryAcquire()) {
@@ -97,7 +117,7 @@ public class ToolExecutor {
         if (invalid != null) {
             return invalid(guard, context, name, args, signature, invalid);
         }
-        if (!tool.readOnly() && properties.agent().governance().writeCircuitOpen()) {
+        if (!tool.readOnly() && circuitState.isOpen()) {
             if (!guard.tryAcquire()) {
                 return maxSteps(name, args);
             }
@@ -189,7 +209,7 @@ public class ToolExecutor {
     }
 
     public StepLog invalidArguments(TurnGuard guard, ToolContext context, String name, String message) {
-        return invalid(guard, context, name, Map.of(), signature(name, Map.of()), message);
+        return invalid(guard, context, name, Map.of(), signature(registry.find(name), name, Map.of()), message);
     }
 
     private StepLog invalid(TurnGuard guard, ToolContext context, String name, Map<String, Object> args,
@@ -210,24 +230,34 @@ public class ToolExecutor {
     private void audit(ToolContext context, String name, Map<String, Object> args, boolean success,
                        ToolErrorKind kind, int attempts) {
         String conversationId = context == null ? "-" : context.conversationId();
-        String member = context == null ? "-" : Tokens.fingerprint(context.memberToken());
+        String member = context == null ? "-" : Tokens.identityHash(context.memberKey());
         log.info("tool audit conversationId={} member={} tool={} args={} success={} kind={} attempts={}",
                 conversationId, member, name, preview(args), success, kind == null ? "OK" : kind.name(), attempts);
     }
 
-    private Map<String, Object> sanitize(Map<String, Object> arguments) {
+    private Map<String, Object> sanitize(AgentTool tool, Map<String, Object> arguments) {
         Map<String, Object> copy = new LinkedHashMap<>();
         if (arguments == null) {
             return copy;
         }
+        Set<String> declaredProps = schemaProperties(tool);
+        Set<String> requiredProps = schemaRequired(tool);
         arguments.forEach((key, value) -> {
             if (key == null) {
                 return;
             }
             String normalized = key.trim();
-            if (normalized.equalsIgnoreCase("token")
+            if (normalized.isEmpty()
+                    || normalized.equalsIgnoreCase("token")
                     || normalized.equalsIgnoreCase("authorization")
                     || normalized.equalsIgnoreCase("apiKey")) {
+                return;
+            }
+            if (!declaredProps.isEmpty() && !declaredProps.contains(normalized)) {
+                return;
+            }
+            boolean blankValue = value == null || (value instanceof String str && str.isBlank());
+            if (blankValue && !requiredProps.contains(normalized)) {
                 return;
             }
             copy.put(normalized, value);
@@ -235,8 +265,41 @@ public class ToolExecutor {
         return copy;
     }
 
-    private String signature(String name, Map<String, Object> args) {
-        AgentTool tool = registry.find(name);
+    private static Set<String> schemaProperties(AgentTool tool) {
+        if (tool == null || tool.jsonSchema() == null) {
+            return Set.of();
+        }
+        Object raw = tool.jsonSchema().get("properties");
+        if (!(raw instanceof Map<?, ?> propsMap) || propsMap.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> keys = new LinkedHashSet<>();
+        for (Object k : propsMap.keySet()) {
+            if (k != null) {
+                keys.add(k.toString());
+            }
+        }
+        return keys;
+    }
+
+    private static Set<String> schemaRequired(AgentTool tool) {
+        if (tool == null || tool.jsonSchema() == null) {
+            return Set.of();
+        }
+        Object raw = tool.jsonSchema().get("required");
+        if (!(raw instanceof Collection<?> reqList) || reqList.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> keys = new LinkedHashSet<>();
+        for (Object item : reqList) {
+            if (item != null) {
+                keys.add(item.toString());
+            }
+        }
+        return keys;
+    }
+
+    private String signature(AgentTool tool, String name, Map<String, Object> args) {
         List<String> keys = tool == null ? List.copyOf(args.keySet()) : tool.signatureKeys();
         Map<String, Object> picked = new TreeMap<>();
         for (String key : keys) {
@@ -252,14 +315,7 @@ public class ToolExecutor {
     }
 
     private String preview(Map<String, Object> args) {
-        try {
-            String json = objectMapper.writeValueAsString(args);
-            if (json.length() > 180) {
-                return json.substring(0, 180);
-            }
-            return json;
-        } catch (JsonProcessingException exception) {
-            return args.keySet().toString().toLowerCase(Locale.ROOT);
-        }
+        String masked = TraceMask.summarize(args);
+        return masked.length() <= 180 ? masked : masked.substring(0, 180);
     }
 }

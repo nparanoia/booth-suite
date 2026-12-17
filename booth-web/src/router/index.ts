@@ -41,9 +41,12 @@ const router = createRouter({
       children: [
         { path: '', name: 'admin-dashboard', component: () => import('@/views/admin/AdminDashboardView.vue') },
         { path: 'products', name: 'admin-products', component: () => import('@/views/admin/AdminProductsView.vue') },
+        { path: 'catalog', name: 'admin-catalog', component: () => import('@/views/admin/AdminCatalogView.vue') },
         { path: 'orders', name: 'admin-orders', component: () => import('@/views/admin/AdminOrdersView.vue') },
         { path: 'members', name: 'admin-members', component: () => import('@/views/admin/AdminMembersView.vue') },
         { path: 'returns', name: 'admin-returns', component: () => import('@/views/admin/AdminReturnsView.vue') },
+        { path: 'marketing', name: 'admin-marketing', component: () => import('@/views/admin/AdminMarketingView.vue') },
+        { path: 'access', name: 'admin-access', component: () => import('@/views/admin/AdminAccessView.vue') },
         { path: 'ops', name: 'admin-ops', component: () => import('@/views/admin/AdminOpsView.vue') },
       ],
     },

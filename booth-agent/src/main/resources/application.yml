@@ -25,9 +25,9 @@ booth:
   agent:
     confirm-ttl: 10m
     knowledge-min-score: 1
-    vector-min-score: 0.72
+    vector-min-score: 0.58
     # 一轮对话最多调用工具的次数，含超时重试
-    max-tool-steps: 4
+    max-tool-steps: 8
     # 读超时额外重试次数，不含第一次
     timeout-retries: 2
     governance:
@@ -45,12 +45,49 @@ booth:
     skills:
       change-address-enabled: true
       human-transfer-enabled: true
+    demo-login-enabled: ${BOOTH_AGENT_DEMO_LOGIN_ENABLED:false}
+    trusted-proxy-hops: ${BOOTH_AGENT_TRUSTED_PROXY_HOPS:0}
     llm:
       # 密钥为空时不会访问大模型。设为 false 可强制走规则分流
       enabled: ${BOOTH_AGENT_LLM_ENABLED:true}
       base-url: ${OPENAI_BASE_URL:https://api.openai.com}
       api-key: ${OPENAI_API_KEY:}
       model: ${OPENAI_CHAT_MODEL:gpt-4o-mini}
+      completions-path: ${OPENAI_CHAT_COMPLETIONS_PATH:/v1/chat/completions}
+      # 运行时默认渠道（如 deepseek / glm / qwen），留空则按已配置渠道顺序取第一个
+      active-provider: ${BOOTH_AGENT_LLM_ACTIVE:}
+      # 主渠道未开始吐字前失败时，是否自动切换到其他已配置渠道
+      fallback-enabled: ${BOOTH_AGENT_LLM_FALLBACK_ENABLED:true}
+      providers:
+        deepseek:
+          label: DeepSeek
+          base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+          api-key: ${DEEPSEEK_API_KEY:}
+          completions-path: ${DEEPSEEK_COMPLETIONS_PATH:/v1/chat/completions}
+          model: ${DEEPSEEK_MODEL:deepseek-flash}
+          models:
+            - deepseek-flash
+            - deepseek-v4-pro
+            - deepseek-chat
+        glm:
+          label: 智谱 GLM
+          base-url: ${GLM_BASE_URL:https://open.bigmodel.cn/api/paas/v4}
+          api-key: ${GLM_API_KEY:}
+          completions-path: ${GLM_COMPLETIONS_PATH:/chat/completions}
+          model: ${GLM_MODEL:glm-4.5-flash}
+          models:
+            - glm-4.5-flash
+            - glm-5.3-flash
+            - glm-4-flash
+        qwen:
+          label: 通义千问
+          base-url: ${QWEN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
+          api-key: ${QWEN_API_KEY:}
+          completions-path: ${QWEN_COMPLETIONS_PATH:/v1/chat/completions}
+          model: ${QWEN_MODEL:qwen-plus}
+          models:
+            - qwen-plus
+            - qwen-turbo
     embedding:
       # auto：有密钥用 openai，否则 ngram。也可强制 ngram / openai；可独立配 base-url/api-key 避免与对话模型耦合
       provider: ${BOOTH_AGENT_EMBEDDING_PROVIDER:auto}
@@ -74,11 +111,34 @@ spring.ai:
         model: ${OPENAI_CHAT_MODEL:gpt-4o-mini}
         temperature: 0.0
 
+logging:
+  pattern:
+    level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"
+
 management:
   endpoints:
     web:
       exposure:
         include: ${MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE:health,info}
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLE_PROBABILITY:1.0}
+    propagation:
+      type: w3c
+  zipkin:
+    tracing:
+      endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}
 
 springdoc:
   api-docs:

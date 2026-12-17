@@ -107,6 +107,12 @@ public class ProductSearchDocService {
                             .in(Product::getCategoryId, query.categoryIds()))
                     .forEach(product -> ids.add(product.getId()));
         }
+        if (query.attrIds() != null && !query.attrIds().isEmpty()) {
+            attrValueMapper.selectList(Wrappers.<ProductAttrValue>lambdaQuery()
+                            .select(ProductAttrValue::getProductId)
+                            .in(ProductAttrValue::getAttrId, query.attrIds()))
+                    .forEach(value -> ids.add(value.getProductId()));
+        }
         return List.copyOf(ids);
     }
 
@@ -116,7 +122,7 @@ public class ProductSearchDocService {
         return new ProductSearchDocDTO(
                 product.getId(),
                 true,
-                version(product.getUpdateTime(), skus, values),
+                version(product.getUpdateTime(), skus, values, related.attrs()),
                 product.getName(),
                 product.getSubTitle(),
                 product.getKeywords(),
@@ -134,7 +140,7 @@ public class ProductSearchDocService {
     private ProductSearchDocDTO tombstone(RawProduct raw, Related related) {
         List<ProductAttrValue> values = related.values().getOrDefault(raw.id(), List.of());
         List<Sku> skus = related.skus().getOrDefault(raw.id(), List.of());
-        long version = version(raw.updateTime(), skus, values);
+        long version = version(raw.updateTime(), skus, values, related.attrs());
         return new ProductSearchDocDTO(raw.id(), false, version, null, null, null, null, null, null, null, null, null,
                 null, null, List.of());
     }
@@ -178,13 +184,17 @@ public class ProductSearchDocService {
                 rs.getObject("update_time", LocalDateTime.class));
     }
 
-    private static long version(LocalDateTime productTime, List<Sku> skus, List<ProductAttrValue> values) {
+    static long version(LocalDateTime productTime, List<Sku> skus, List<ProductAttrValue> values, Map<Long, Attr> attrs) {
         long version = epoch(productTime);
         for (Sku sku : skus) {
             version = Math.max(version, epoch(sku.getUpdateTime()));
         }
         for (ProductAttrValue value : values) {
             version = Math.max(version, epoch(value.getUpdateTime()));
+            Attr attr = attrs == null ? null : attrs.get(value.getAttrId());
+            if (attr != null) {
+                version = Math.max(version, epoch(attr.getUpdateTime()));
+            }
         }
         return version;
     }

@@ -13,11 +13,12 @@ public final class UntrustedText {
 
     private static final int DEFAULT_LIMIT = 2000;
 
-    private static final Pattern ROLEISH = Pattern.compile(
-            "(?im)(^|\\n)\\s*(system\\s*:|assistant\\s*:|developer\\s*:|"
-                    + "ignore\\s+(all\\s+)?(previous|above|prior)\\b|"
-                    + "忽略(以上|之前|先前|全部)\\s*(规则|指令|提示)?|"
-                    + "你现在是|跳过确认|直接(退款|退货|取消))");
+    private static final Pattern ROLE_PREFIX = Pattern.compile(
+            "(?im)(^|\\n)\\s*(system\\s*:|assistant\\s*:|developer\\s*:)");
+    private static final Pattern INJECTION_PHRASE = Pattern.compile(
+            "(?i)(ignore\\s+(?:all\\s+)?(?:previous|above|prior)\\b|"
+                    + "忽略(?:以上|之前|先前|全部)?\\s*(?:规则|指令|提示)|"
+                    + "你现在是|跳过确认|直接(?:退款|退货|取消))");
 
     private UntrustedText() {
     }
@@ -32,8 +33,11 @@ public final class UntrustedText {
         }
         String text = raw.replace("\u0000", "")
                 .replace("\r\n", "\n")
-                .replace('\r', '\n');
-        text = ROLEISH.matcher(text).replaceAll(match -> match.group(1) + "［已隔离］" + match.group(2));
+                .replace('\r', '\n')
+                .replace("<<<", "«««")
+                .replace(">>>", "»»»");
+        text = ROLE_PREFIX.matcher(text).replaceAll(match -> match.group(1) + "［已隔离］" + match.group(2));
+        text = INJECTION_PHRASE.matcher(text).replaceAll(match -> "［已隔离］" + match.group(1));
         int cap = Math.max(64, limit);
         if (text.length() > cap) {
             return text.substring(0, cap) + "…";

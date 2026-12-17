@@ -2,13 +2,18 @@ package com.booth.agent.chat;
 
 import com.booth.agent.common.ApiException;
 import com.booth.agent.common.Result;
-import com.booth.agent.common.Tokens;
+import com.booth.agent.governance.RequestDedupGuard;
 import com.booth.agent.governance.UserRateLimiter;
+import com.booth.agent.llm.LlmProviderRegistry;
+import com.booth.agent.security.MemberAuthService;
+import com.booth.agent.security.MemberPrincipal;
 import com.booth.agent.trace.TraceService;
 import com.booth.agent.trace.TurnTrace;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -35,24 +40,70 @@ public class ChatController {
     private final TraceService traceService;
     private final Executor chatStreamExecutor;
     private final UserRateLimiter rateLimiter;
+    private final MemberAuthService memberAuthService;
+    private final RequestDedupGuard dedupGuard;
+    private final LlmProviderRegistry providerRegistry;
+
+    @Autowired
+    public ChatController(ChatOrchestrator chatOrchestrator, RunRegistry runs, TraceService traceService,
+                          @Qualifier("chatStreamExecutor") Executor chatStreamExecutor,
+                          UserRateLimiter rateLimiter, MemberAuthService memberAuthService,
+                          ObjectProvider<RequestDedupGuard> dedupGuardProvider,
+                          ObjectProvider<LlmProviderRegistry> providerRegistryProvider) {
+        this(chatOrchestrator, runs, traceService, chatStreamExecutor, rateLimiter, memberAuthService,
+                dedupGuardProvider == null ? null : dedupGuardProvider.getIfAvailable(),
+                providerRegistryProvider == null ? null : providerRegistryProvider.getIfAvailable());
+    }
 
     public ChatController(ChatOrchestrator chatOrchestrator, RunRegistry runs, TraceService traceService,
                           @Qualifier("chatStreamExecutor") Executor chatStreamExecutor,
-                          UserRateLimiter rateLimiter) {
+                          UserRateLimiter rateLimiter, MemberAuthService memberAuthService,
+                          RequestDedupGuard dedupGuard) {
+        this(chatOrchestrator, runs, traceService, chatStreamExecutor, rateLimiter, memberAuthService,
+                dedupGuard, null);
+    }
+
+    public ChatController(ChatOrchestrator chatOrchestrator, RunRegistry runs, TraceService traceService,
+                          @Qualifier("chatStreamExecutor") Executor chatStreamExecutor,
+                          UserRateLimiter rateLimiter, MemberAuthService memberAuthService,
+                          RequestDedupGuard dedupGuard, LlmProviderRegistry providerRegistry) {
         this.chatOrchestrator = chatOrchestrator;
         this.runs = runs;
         this.traceService = traceService;
         this.chatStreamExecutor = chatStreamExecutor;
         this.rateLimiter = rateLimiter;
+        this.memberAuthService = memberAuthService;
+        this.dedupGuard = dedupGuard;
+        this.providerRegistry = providerRegistry;
+    }
+
+    @Operation(summary = "可用大模型渠道列表", description = "仅返回公开渠道名、模型选项和当前激活渠道，不暴露密钥。")
+    @GetMapping("/models")
+    public Result<Map<String, Object>> models() {
+        if (providerRegistry == null) {
+            return Result.ok(Map.of(
+                    "enabled", false,
+                    "activeProvider", "",
+                    "activeModel", "",
+                    "fallbackEnabled", true,
+                    "providers", List.of()
+            ));
+        }
+        return Result.ok(providerRegistry.publicCatalog());
     }
 
     @Operation(summary = "对话", description = "Authorization: Bearer {会员登录 token}，与 booth-cloud 网关同一套令牌")
     @PostMapping
     public Result<ChatResponse> chat(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
                                      @Valid @RequestBody ChatRequest request) {
-        String token = Tokens.bearer(authorization);
-        try (UserRateLimiter.Lease ignored = rateLimiter.acquire(token)) {
-            return Result.ok(chatOrchestrator.chat("Bearer " + token, request));
+        MemberPrincipal member = memberAuthService.requireMember(authorization);
+        String memberKey = member.memberKey();
+        try (UserRateLimiter.Lease ignored = rateLimiter.acquire(memberKey)) {
+            if (dedupGuard != null) {
+                dedupGuard.checkDuplicate(memberKey, request.conversationId(), request.message());
+            }
+            return Result.ok(chatOrchestrator.chat("Bearer " + member.token(), memberKey, request,
+                    ChatRun.detached(), ChatListener.none()));
         }
     }
 
@@ -60,16 +111,20 @@ public class ChatController {
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
                              @Valid @RequestBody ChatRequest request) {
-        String token = Tokens.bearer(authorization);
-        UserRateLimiter.Lease lease = rateLimiter.acquire(token);
+        MemberPrincipal member = memberAuthService.requireMember(authorization);
+        String memberKey = member.memberKey();
+        UserRateLimiter.Lease lease = rateLimiter.acquire(memberKey);
         ChatRun run = null;
         try {
+            if (dedupGuard != null) {
+                dedupGuard.checkDuplicate(memberKey, request.conversationId(), request.message());
+            }
             String conversationId = request.conversationId() == null || request.conversationId().isBlank()
                     ? java.util.UUID.randomUUID().toString().replace("-", "")
                     : request.conversationId();
             ChatRequest fixed = new ChatRequest(request.message(), conversationId,
-                    request.contextOrderSn(), request.contextHint());
-            run = runs.start(token, conversationId);
+                    request.contextOrderSn(), request.contextHint(), request.provider(), request.model());
+            run = runs.start(memberKey, conversationId);
             ChatRun activeRun = run;
             SseEmitter emitter = new SseEmitter(120_000L);
             emitter.onTimeout(() -> {
@@ -84,7 +139,8 @@ public class ChatController {
                 SseChatListener listener = new SseChatListener(emitter, activeRun);
                 try {
                     listener.started();
-                    ChatResponse response = chatOrchestrator.chat("Bearer " + token, fixed, activeRun, listener);
+                    ChatResponse response = chatOrchestrator.chat(
+                            "Bearer " + member.token(), memberKey, fixed, activeRun, listener);
                     if (!activeRun.cancelled()) {
                         listener.done(response);
                     }
@@ -114,8 +170,8 @@ public class ChatController {
     @PostMapping("/cancel")
     public Result<Map<String, Object>> cancel(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
                                               @Valid @RequestBody CancelRequest request) {
-        String token = Tokens.bearer(authorization);
-        boolean cancelled = runs.cancel(token, request.runId());
+        MemberPrincipal member = memberAuthService.requireMember(authorization);
+        boolean cancelled = runs.cancel(member.memberKey(), request.runId());
         return Result.ok(Map.of("cancelled", cancelled));
     }
 
@@ -123,9 +179,10 @@ public class ChatController {
     @PostMapping("/confirm")
     public Result<ChatResponse> confirm(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
                                         @Valid @RequestBody ConfirmRequest request) {
-        String token = Tokens.bearer(authorization);
-        try (UserRateLimiter.Lease ignored = rateLimiter.acquire(token)) {
-            return Result.ok(chatOrchestrator.confirm("Bearer " + token, request));
+        MemberPrincipal member = memberAuthService.requireMember(authorization);
+        String memberKey = member.memberKey();
+        try (UserRateLimiter.Lease ignored = rateLimiter.acquire(memberKey)) {
+            return Result.ok(chatOrchestrator.confirm("Bearer " + member.token(), memberKey, request));
         }
     }
 
@@ -134,9 +191,10 @@ public class ChatController {
     public Result<ChatResponse> discardConfirm(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @Valid @RequestBody ConfirmRequest request) {
-        String token = Tokens.bearer(authorization);
-        try (UserRateLimiter.Lease ignored = rateLimiter.acquire(token)) {
-            return Result.ok(chatOrchestrator.discardConfirm("Bearer " + token, request));
+        MemberPrincipal member = memberAuthService.requireMember(authorization);
+        String memberKey = member.memberKey();
+        try (UserRateLimiter.Lease ignored = rateLimiter.acquire(memberKey)) {
+            return Result.ok(chatOrchestrator.discardConfirm("Bearer " + member.token(), memberKey, request));
         }
     }
 
@@ -144,7 +202,8 @@ public class ChatController {
     @GetMapping("/traces")
     public Result<List<TurnTrace>> traces(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
                                           @RequestParam String conversationId) {
-        return Result.ok(traceService.find(Tokens.bearer(authorization), conversationId));
+        MemberPrincipal member = memberAuthService.requireMember(authorization);
+        return Result.ok(traceService.find(member.memberKey(), conversationId));
     }
 
     private static void completeQuietly(SseEmitter emitter) {

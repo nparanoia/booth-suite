@@ -18,4 +18,19 @@ public interface StoreApi {
 
     /** 修改待发货订单收货地址。成功时 data 可为 null。 */
     JsonNode updateReceiver(String token, String orderSn, Map<String, Object> body);
+
+    /** 分页查看会员最近订单（按状态可选过滤）。 */
+    default JsonNode listOrders(String token, String status, int pageSize) {
+        return null;
+    }
+
+    /** 搜索上架商品列表。 */
+    default JsonNode searchProducts(String keyword, int pageSize) {
+        return null;
+    }
+
+    /** 查询单个上架商品详情与 SKU 规格库存。 */
+    default JsonNode getProductDetail(long productId) {
+        return null;
+    }
 }

@@ -9,9 +9,16 @@ import com.booth.agent.confirm.ConfirmService;
 import com.booth.agent.confirm.ConfirmTicket;
 import com.booth.agent.store.StoreApi;
 import com.booth.agent.write.WriteActionType;
+import com.booth.agent.write.WriteCircuitState;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -22,12 +29,17 @@ public class PrepareReturnTool implements AgentTool {
 
     private final StoreApi storeApi;
     private final ConfirmService confirmService;
-    private final BoothAgentProperties properties;
+    private final WriteCircuitState circuitState;
 
     public PrepareReturnTool(StoreApi storeApi, ConfirmService confirmService, BoothAgentProperties properties) {
+        this(storeApi, confirmService, new WriteCircuitState(properties));
+    }
+
+    @Autowired
+    public PrepareReturnTool(StoreApi storeApi, ConfirmService confirmService, WriteCircuitState circuitState) {
         this.storeApi = storeApi;
         this.confirmService = confirmService;
-        this.properties = properties;
+        this.circuitState = circuitState;
     }
 
     @Override
@@ -45,7 +57,7 @@ public class PrepareReturnTool implements AgentTool {
         Map<String, Object> properties = Map.of(
                 "orderSn", Schemas.string("订单号"),
                 "orderItemId", Schemas.integer("订单明细 id，多件商品时必填"),
-                "reason", Schemas.string("退货原因，不超过 64 字")
+                "reason", Schemas.string("退货原因（可选，不超过 64 字；用户明确要求退货但未说明原因时可留空，系统默认按七天无理由生成确认卡）")
         );
         return Schemas.object(properties, List.of("orderSn"));
     }
@@ -83,7 +95,7 @@ public class PrepareReturnTool implements AgentTool {
 
     @Override
     public ToolResult execute(ToolContext context, Map<String, Object> args) {
-        if (properties.agent().governance().writeCircuitOpen()) {
+        if (circuitState.isOpen()) {
             throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 50301,
                     "写操作暂时关闭（熔断），请稍后再试或致电店主");
         }
@@ -95,6 +107,18 @@ public class PrepareReturnTool implements AgentTool {
         if (!OrderJson.completed(data.get("status"))) {
             throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 30604,
                     "只有已完成的订单可以申请退货，当前状态：" + OrderJson.statusLabel(data.get("status")) + "。");
+        }
+        String receiveTimeRaw = OrderJson.text(data, "receiveTime");
+        LocalDateTime receivedAt = parseDateTime(receiveTimeRaw);
+        String reason = Args.text(args, "reason");
+        if (!StringUtils.hasText(reason)) {
+            reason = inferReason(context.message());
+        }
+        boolean overSevenDays = receivedAt != null
+                && receivedAt.plusDays(7).isBefore(LocalDateTime.now(ZoneId.of("Asia/Shanghai")));
+        if (overSevenDays && !isDefectReason(reason, context.message())) {
+            throw ToolExecutionException.ready(ToolErrorKind.REJECTED, 30605,
+                    "该订单签收时间（" + receiveTimeRaw + "）已超过 7 天无理由退货期限；如属商品质量或破损问题，请说明具体情况后重新申请，或转人工客服协助处理。");
         }
         JsonNode items = data.path("items");
         List<JsonNode> validItems = collectValidItems(items);
@@ -116,12 +140,8 @@ public class PrepareReturnTool implements AgentTool {
         }
         long itemId = chosen.path("id").asLong();
         String productName = OrderJson.text(chosen, "productName");
-        String reason = Args.text(args, "reason");
-        if (!StringUtils.hasText(reason)) {
-            reason = context.message() != null && context.message().contains("质量") ? "质量问题" : "七天无理由";
-        }
         ConfirmTicket ticket = confirmService.create(
-                context.memberToken(),
+                context.memberKey(),
                 WriteActionType.APPLY_RETURN.name(),
                 orderSn,
                 itemId,
@@ -131,7 +151,8 @@ public class PrepareReturnTool implements AgentTool {
         );
         String summary = "订单 " + orderSn + " 明细 " + itemId
                 + (StringUtils.hasText(productName) ? "（" + productName + "）" : "")
-                + "，原因「" + reason + "」";
+                + "，原因「" + reason + "」"
+                + (overSevenDays ? "（签收已超 7 天，按质量问题提交审核）" : "");
         ChatResponse.ConfirmCard card = new ChatResponse.ConfirmCard(
                 ticket.ticketId(), WriteActionType.APPLY_RETURN.name(), orderSn, itemId, reason, summary);
         return new ToolResult(
@@ -190,5 +211,54 @@ public class PrepareReturnTool implements AgentTool {
             }
         }
         return sb.toString();
+    }
+
+    private static String inferReason(String message) {
+        if (!StringUtils.hasText(message)) {
+            return "七天无理由";
+        }
+        if (message.contains("破损") || message.contains("摔坏") || message.contains("损坏")) {
+            return "商品破损";
+        }
+        if (message.contains("发错") || message.contains("错发")) {
+            return "商家发错货";
+        }
+        if (message.contains("少件") || message.contains("漏发")) {
+            return "少件漏发";
+        }
+        if (message.contains("质量") || message.contains("故障")) {
+            return "质量问题";
+        }
+        return "七天无理由";
+    }
+
+    private static boolean isDefectReason(String reason, String message) {
+        String combined = (reason == null ? "" : reason) + " " + (message == null ? "" : message);
+        return combined.contains("质量")
+                || combined.contains("破损")
+                || combined.contains("损坏")
+                || combined.contains("故障")
+                || combined.contains("坏")
+                || combined.contains("发错")
+                || combined.contains("错发")
+                || combined.contains("少件")
+                || combined.contains("漏发");
+    }
+
+    private static LocalDateTime parseDateTime(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        String text = raw.trim();
+        for (DateTimeFormatter fmt : List.of(
+                DateTimeFormatter.ISO_LOCAL_DATE_TIME,
+                DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))) {
+            try {
+                return LocalDateTime.parse(text, fmt);
+            } catch (DateTimeParseException ignored) {
+                // try next
+            }
+        }
+        return null;
     }
 }

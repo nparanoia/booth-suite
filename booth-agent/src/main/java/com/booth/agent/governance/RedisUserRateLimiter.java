@@ -69,7 +69,7 @@ public class RedisUserRateLimiter implements UserRateLimiter {
 
     @Override
     public Lease acquire(String memberToken) {
-        String hash = Tokens.fingerprint(memberToken);
+        String hash = Tokens.identityHash(memberToken);
         String inflightKey = "booth:agent:rl:inflight:" + hash;
         String windowKey = "booth:agent:rl:window:" + hash;
         Long result = redis.execute(SCRIPT, List.of(inflightKey, windowKey),

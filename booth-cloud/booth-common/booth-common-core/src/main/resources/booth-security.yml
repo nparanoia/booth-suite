@@ -3,3 +3,5 @@
 booth:
   security:
     secret: ${BOOTH_SECURITY_SECRET:dev-only-secret-change-me-0123456789abcdef}
+    allow-dev-secret: ${BOOTH_SECURITY_ALLOW_DEV_SECRET:${BOOTH_PAY_ALLOW_DEV_SECRET:false}}
+    trusted-proxy-hops: ${BOOTH_TRUSTED_PROXY_HOPS:0}

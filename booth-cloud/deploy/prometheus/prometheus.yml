@@ -2,12 +2,29 @@ global:
   scrape_interval: 5s
 
 scrape_configs:
-  - job_name: booth
+  - job_name: booth-cloud
     metrics_path: /actuator/prometheus
     static_configs:
       - targets:
-          - host.docker.internal:8080
-          - host.docker.internal:8081
-          - host.docker.internal:8082
-          - host.docker.internal:8083
-          - host.docker.internal:8084
+          - booth-gateway:8080
+          - booth-user:8081
+          - booth-product:8082
+          - booth-trade:8083
+          - booth-search:8084
+
+  - job_name: booth-agent
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - host.docker.internal:8091
+
+  # 若应用直接运行在宿主机而非 Docker Compose 内，可取消下方注释采集宿主机端口
+  # - job_name: booth-cloud-host
+  #   metrics_path: /actuator/prometheus
+  #   static_configs:
+  #     - targets:
+  #         - host.docker.internal:8080
+  #         - host.docker.internal:8081
+  #         - host.docker.internal:8082
+  #         - host.docker.internal:8083
+  #         - host.docker.internal:8084
