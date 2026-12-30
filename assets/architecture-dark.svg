@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="646" viewBox="0 0 1200 646" role="img" aria-label="Booth Suite 系统架构">
+  <defs>
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#8b949e"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#58a6ff"/>
+    </marker>
+    <marker id="arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#3fb984"/>
+    </marker>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#a371f7"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#d29922"/>
+    </marker>
+    <style>
+      .t { font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif; }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <rect x="0.75" y="0.75" width="1198.5" height="644.5" rx="16" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+
+  <text x="30" y="37" class="t" font-size="17" font-weight="700" fill="#e6edf3">Booth Suite 系统架构</text>
+  <text x="1170" y="36" class="t" font-size="11.5" fill="#8b949e" text-anchor="end">Spring Cloud 微服务底座 · Spring AI 多模型智能客服 · Vue 3 双端</text>
+  <rect x="28" y="64" width="206" height="402" rx="12" fill="#131922" stroke="#374151" stroke-width="1.25"/>
+  <circle cx="45" cy="84" r="4" fill="#8b949e"/>
+  <text x="56" y="88" class="t" font-size="12" font-weight="700" fill="#c9d1d9">前端双端</text>
+  <text x="220" y="88" class="m" font-size="10.2" fill="#c9d1d9" opacity="0.82" text-anchor="end">booth-web</text>
+  <rect x="318" y="64" width="536" height="202" rx="12" fill="#0f1e33" stroke="#2b5b9e" stroke-width="1.25"/>
+  <circle cx="335" cy="84" r="4" fill="#58a6ff"/>
+  <text x="346" y="88" class="t" font-size="12" font-weight="700" fill="#79c0ff">分布式交易底座</text>
+  <text x="840" y="88" class="m" font-size="10.2" fill="#79c0ff" opacity="0.82" text-anchor="end">booth-cloud · Spring Cloud</text>
+  <rect x="318" y="318" width="536" height="148" rx="12" fill="#0d241c" stroke="#1f6f52" stroke-width="1.25"/>
+  <circle cx="335" cy="338" r="4" fill="#3fb984"/>
+  <text x="346" y="342" class="t" font-size="12" font-weight="700" fill="#56d39d">多模型智能客服</text>
+  <text x="840" y="342" class="m" font-size="10.2" fill="#56d39d" opacity="0.82" text-anchor="end">booth-agent · Spring AI</text>
+  <rect x="936" y="64" width="236" height="202" rx="12" fill="#131922" stroke="#374151" stroke-width="1.25" stroke-dasharray="5 4"/>
+  <circle cx="953" cy="84" r="4" fill="#8b949e"/>
+  <text x="964" y="88" class="t" font-size="12" font-weight="700" fill="#c9d1d9">可选同步与观测</text>
+  <text x="1158" y="88" class="m" font-size="10.2" fill="#c9d1d9" opacity="0.82" text-anchor="end">search / obs</text>
+  <rect x="936" y="318" width="236" height="148" rx="12" fill="#1b142d" stroke="#5c3f9e" stroke-width="1.25"/>
+  <circle cx="953" cy="338" r="4" fill="#a371f7"/>
+  <text x="964" y="342" class="t" font-size="12" font-weight="700" fill="#c4a7ff">外部模型服务</text>
+  <text x="1158" y="342" class="m" font-size="10.2" fill="#c4a7ff" opacity="0.82" text-anchor="end">OpenAI 兼容</text>
+  <rect x="28" y="504" width="1144" height="106" rx="12" fill="#261d0f" stroke="#8a621c" stroke-width="1.25"/>
+  <circle cx="45" cy="524" r="4" fill="#d29922"/>
+  <text x="56" y="528" class="t" font-size="12" font-weight="700" fill="#f0c060">数据存储与中间件基础设施</text>
+  <text x="1158" y="528" class="m" font-size="10.2" fill="#f0c060" opacity="0.82" text-anchor="end">Docker Compose 一键编排</text>
+  <rect x="42" y="104" width="178" height="162" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <rect x="43" y="105" width="176" height="3" rx="2" fill="#58a6ff" opacity="0.85"/>
+  <text x="131.0" y="150.5" class="t" font-size="12.5" font-weight="700" fill="#e6edf3" text-anchor="middle">会员商城</text>
+  <text x="131.0" y="167.0" class="t" font-size="10.3" fill="#9ea7b3" text-anchor="middle">首页导购 · 分类检索</text>
+  <text x="131.0" y="182.8" class="t" font-size="10.3" fill="#9ea7b3" text-anchor="middle">商品多规格详情</text>
+  <text x="131.0" y="198.6" class="t" font-size="10.3" fill="#9ea7b3" text-anchor="middle">购物车 · 优惠券 · 结算</text>
+  <text x="131.0" y="214.4" class="t" font-size="10.3" fill="#9ea7b3" text-anchor="middle">限时秒杀 · 订单与售后</text>
+  <text x="131.0" y="230.2" class="t" font-size="10.3" fill="#9ea7b3" text-anchor="middle">智能客服 SSE 对话</text>
+  <rect x="42" y="286" width="178" height="162" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <rect x="43" y="287" width="176" height="3" rx="2" fill="#3fb984" opacity="0.85"/>
+  <text x="131.0" y="332.5" class="t" font-size="12.5" font-weight="700" fill="#e6edf3" text-anchor="middle">店主与客服运营台</text>
+  <text x="131.0" y="349.0" class="t" font-size="10.3" fill="#9ea7b3" text-anchor="middle">RBAC 角色与权限管理</text>
+  <text x="131.0" y="364.8" class="t" font-size="10.3" fill="#9ea7b3" text-anchor="middle">今日店况 · 经营看板</text>
+  <text x="131.0" y="380.6" class="t" font-size="10.3" fill="#9ea7b3" text-anchor="middle">商品 / 营销 / 秒杀配置</text>
+  <text x="131.0" y="396.4" class="t" font-size="10.3" fill="#9ea7b3" text-anchor="middle">订单发货 · 原路退款</text>
+  <text x="131.0" y="412.2" class="t" font-size="10.3" fill="#9ea7b3" text-anchor="middle">对话取证 · 人工核销</text>
+  <rect x="334" y="102" width="504" height="54" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <rect x="335" y="103" width="502" height="3" rx="2" fill="#58a6ff" opacity="0.85"/>
+  <text x="586.0" y="126.0" class="t" font-size="12.2" font-weight="700" fill="#e6edf3" text-anchor="middle">booth-gateway · API 网关</text>
+  <text x="586.0" y="142.2" class="t" font-size="10.1" fill="#9ea7b3" text-anchor="middle">统一入口 · Sa-Token 隔离鉴权 · Sentinel 限流 · 内部签名校验</text>
+  <rect x="334" y="174" width="117" height="76" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <text x="392.5" y="199.7" class="t" font-size="11.3" font-weight="700" fill="#e6edf3" text-anchor="middle">booth-user</text>
+  <text x="392.5" y="215.0" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">会员 / 管理员</text>
+  <text x="392.5" y="230.2" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">RBAC 权限</text>
+  <rect x="463" y="174" width="117" height="76" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <text x="521.5" y="199.7" class="t" font-size="11.3" font-weight="700" fill="#e6edf3" text-anchor="middle">booth-product</text>
+  <text x="521.5" y="215.0" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">商品 / 多级缓存</text>
+  <text x="521.5" y="230.2" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">库存与销量快照</text>
+  <rect x="592" y="174" width="117" height="76" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <text x="650.5" y="199.7" class="t" font-size="11.3" font-weight="700" fill="#e6edf3" text-anchor="middle">booth-trade</text>
+  <text x="650.5" y="215.0" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">订单 / 秒杀 Lua</text>
+  <text x="650.5" y="230.2" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">Outbox / 售后退款</text>
+  <rect x="721" y="174" width="117" height="76" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" stroke-dasharray="4 3" filter="url(#cardShadow)"/>
+  <text x="779.5" y="199.7" class="t" font-size="11.3" font-weight="700" fill="#e6edf3" text-anchor="middle">booth-search</text>
+  <text x="779.5" y="215.0" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">Elasticsearch</text>
+  <text x="779.5" y="230.2" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">检索服务 (可选)</text>
+  <rect x="334" y="356" width="504" height="46" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <rect x="335" y="357" width="502" height="3" rx="2" fill="#3fb984" opacity="0.85"/>
+  <text x="586.0" y="376.0" class="t" font-size="11.8" font-weight="700" fill="#e6edf3" text-anchor="middle">受控工具循环 · ToolExecutor</text>
+  <text x="586.0" y="391.8" class="t" font-size="9.8" fill="#9ea7b3" text-anchor="middle">工具白名单 · Schema 参数清洗 · 同参熔断 · 跨实例 SSE 中断</text>
+  <rect x="334" y="412" width="246" height="40" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <text x="457.0" y="427.2" class="t" font-size="11.0" font-weight="700" fill="#e6edf3" text-anchor="middle">写操作安全隔离</text>
+  <text x="457.0" y="442.2" class="t" font-size="9.5" fill="#9ea7b3" text-anchor="middle">确认卡 Ticket · 幂等核销</text>
+  <rect x="592" y="412" width="246" height="40" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <text x="715.0" y="427.2" class="t" font-size="11.0" font-weight="700" fill="#e6edf3" text-anchor="middle">混合检索 RAG</text>
+  <text x="715.0" y="442.2" class="t" font-size="9.5" fill="#9ea7b3" text-anchor="middle">pgvector + pg_trgm · RRF</text>
+  <rect x="952" y="102" width="204" height="68" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" stroke-dasharray="4 3" filter="url(#cardShadow)"/>
+  <text x="1054.0" y="123.8" class="t" font-size="11.4" font-weight="700" fill="#e6edf3" text-anchor="middle">Canal + Elasticsearch</text>
+  <text x="1054.0" y="139.2" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">binlog 增量同步</text>
+  <text x="1054.0" y="154.3" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">时间戳版本防乱序覆盖</text>
+  <rect x="952" y="182" width="204" height="68" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" stroke-dasharray="4 3" filter="url(#cardShadow)"/>
+  <text x="1054.0" y="203.8" class="t" font-size="11.4" font-weight="700" fill="#e6edf3" text-anchor="middle">Prometheus / Grafana</text>
+  <text x="1054.0" y="219.2" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">指标采集与看板</text>
+  <text x="1054.0" y="234.3" class="t" font-size="9.7" fill="#9ea7b3" text-anchor="middle">Zipkin 分布式链路追踪</text>
+  <rect x="952" y="356" width="204" height="48" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <rect x="953" y="357" width="202" height="3" rx="2" fill="#a371f7" opacity="0.85"/>
+  <text x="1054.0" y="376.9" class="t" font-size="11.3" font-weight="700" fill="#e6edf3" text-anchor="middle">多渠道 LLM 接口</text>
+  <text x="1054.0" y="392.2" class="t" font-size="9.5" fill="#9ea7b3" text-anchor="middle">动态切换 · 故障降级规则引擎</text>
+  <rect x="952" y="412" width="204" height="40" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <text x="1054.0" y="427.2" class="t" font-size="10.8" font-weight="700" fill="#e6edf3" text-anchor="middle">独立 Embedding 渠道</text>
+  <text x="1054.0" y="442.0" class="t" font-size="9.4" fill="#9ea7b3" text-anchor="middle">向量生成 · 空间隔离</text>
+  <rect x="44" y="540" width="269" height="56" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <rect x="45" y="541" width="267" height="3" rx="2" fill="#d29922" opacity="0.85"/>
+  <text x="178.5" y="564.9" class="t" font-size="11.6" font-weight="700" fill="#e6edf3" text-anchor="middle">MySQL 8 + Flyway</text>
+  <text x="178.5" y="580.5" class="t" font-size="9.8" fill="#9ea7b3" text-anchor="middle">业务库 · 本地消息表 (Outbox)</text>
+  <rect x="325" y="540" width="269" height="56" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <rect x="326" y="541" width="267" height="3" rx="2" fill="#d29922" opacity="0.85"/>
+  <text x="459.5" y="564.9" class="t" font-size="11.6" font-weight="700" fill="#e6edf3" text-anchor="middle">Redis 7</text>
+  <text x="459.5" y="580.5" class="t" font-size="9.8" fill="#9ea7b3" text-anchor="middle">Lua 秒杀 · 二级缓存 · 会话/确认票</text>
+  <rect x="606" y="540" width="269" height="56" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <rect x="607" y="541" width="267" height="3" rx="2" fill="#d29922" opacity="0.85"/>
+  <text x="740.5" y="564.9" class="t" font-size="11.6" font-weight="700" fill="#e6edf3" text-anchor="middle">RabbitMQ + Nacos 3</text>
+  <text x="740.5" y="580.5" class="t" font-size="9.8" fill="#9ea7b3" text-anchor="middle">延迟关单 · Confirm 投递 · 配置中心</text>
+  <rect x="887" y="540" width="269" height="56" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.15" filter="url(#cardShadow)"/>
+  <rect x="888" y="541" width="267" height="3" rx="2" fill="#d29922" opacity="0.85"/>
+  <text x="1021.5" y="564.9" class="t" font-size="11.6" font-weight="700" fill="#e6edf3" text-anchor="middle">PostgreSQL (pgvector)</text>
+  <text x="1021.5" y="580.5" class="t" font-size="9.8" fill="#9ea7b3" text-anchor="middle">向量 / 三元组索引 · 对话与审计留痕</text>
+  <path d="M 234 129 L 330 129" fill="none" stroke="#58a6ff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+  <rect x="246.2" y="119.5" width="43.5" height="19" rx="9.5" fill="#161b22" stroke="#2b5b9e" stroke-width="1"/>
+  <text x="268.0" y="132.4" class="t" font-size="9.5" font-weight="600" fill="#79c0ff" text-anchor="middle">/gw/*</text>
+  <path d="M 234 380 L 330 380" fill="none" stroke="#3fb984" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-emerald)"/>
+  <rect x="238.0" y="370.5" width="60.1" height="19" rx="9.5" fill="#161b22" stroke="#1f6f52" stroke-width="1"/>
+  <text x="268.0" y="383.4" class="t" font-size="9.5" font-weight="600" fill="#56d39d" text-anchor="middle">/agent/*</text>
+  <text x="268" y="399" class="t" font-size="9" fill="#56d39d" text-anchor="middle" font-weight="600">SSE 流式</text>
+  <path d="M 392 156 L 392 171" fill="none" stroke="#58a6ff" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+  <path d="M 521 156 L 521 171" fill="none" stroke="#58a6ff" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+  <path d="M 650 156 L 650 171" fill="none" stroke="#58a6ff" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+  <path d="M 779 156 L 779 171" fill="none" stroke="#8b949e" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 3.5" marker-end="url(#arr-slate)"/>
+  <path d="M 586 318 L 586 269" fill="none" stroke="#3fb984" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-emerald)"/>
+  <rect x="465.4" y="282.5" width="241.2" height="19" rx="9.5" fill="#161b22" stroke="#1f6f52" stroke-width="1"/>
+  <text x="586.0" y="295.4" class="t" font-size="9.5" font-weight="600" fill="#56d39d" text-anchor="middle">透传会员 Bearer Token · 确认卡直调商城写接口</text>
+  <path d="M 854 136 L 932 136" fill="none" stroke="#8b949e" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 3.5" marker-end="url(#arr-slate)"/>
+  <rect x="870.5" y="126.5" width="49.1" height="19" rx="9.5" fill="#161b22" stroke="#374151" stroke-width="1"/>
+  <text x="895.0" y="139.4" class="t" font-size="9.5" font-weight="600" fill="#c9d1d9" text-anchor="middle">binlog</text>
+  <path d="M 854 216 L 932 216" fill="none" stroke="#8b949e" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 3.5" marker-end="url(#arr-slate)"/>
+  <rect x="877.5" y="206.5" width="35.0" height="19" rx="9.5" fill="#161b22" stroke="#374151" stroke-width="1"/>
+  <text x="895.0" y="219.4" class="t" font-size="9.5" font-weight="600" fill="#c9d1d9" text-anchor="middle">指标</text>
+  <path d="M 854 380 L 932 380" fill="none" stroke="#a371f7" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-violet)" marker-end="url(#arr-violet)"/>
+  <rect x="868.0" y="370.5" width="54.0" height="19" rx="9.5" fill="#161b22" stroke="#5c3f9e" stroke-width="1"/>
+  <text x="895.0" y="383.4" class="t" font-size="9.5" font-weight="600" fill="#c4a7ff" text-anchor="middle">容灾调用</text>
+  <path d="M 854 432 L 932 432" fill="none" stroke="#a371f7" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 3.5" marker-end="url(#arr-violet)"/>
+  <rect x="872.8" y="422.5" width="44.5" height="19" rx="9.5" fill="#161b22" stroke="#5c3f9e" stroke-width="1"/>
+  <text x="895.0" y="435.4" class="t" font-size="9.5" font-weight="600" fill="#c4a7ff" text-anchor="middle">向量化</text>
+  <path d="M 318 250 L 308 250 L 308 485 L 178.5 485 L 178.5 501" fill="none" stroke="#d29922" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-amber)"/>
+  <path d="M 459.5 466 L 459.5 501" fill="none" stroke="#d29922" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-amber)"/>
+  <path d="M 740.5 466 L 740.5 501" fill="none" stroke="#d29922" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-amber)"/>
+  <path d="M 854 456 L 1021.5 456 L 1021.5 501" fill="none" stroke="#d29922" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-amber)"/>
+  <rect x="964.2" y="475.5" width="114.6" height="19" rx="9.5" fill="#161b22" stroke="#8a621c" stroke-width="1"/>
+  <text x="1021.5" y="488.4" class="t" font-size="9.5" font-weight="600" fill="#f0c060" text-anchor="middle">pgvector / 取证日志</text>
+  <rect x="419.5" y="475.5" width="80.0" height="19" rx="9.5" fill="#161b22" stroke="#8a621c" stroke-width="1"/>
+  <text x="459.5" y="488.4" class="t" font-size="9.5" font-weight="600" fill="#f0c060" text-anchor="middle">会话 / 确认票</text>
+  <line x1="34" y1="626" x2="60" y2="626" stroke="#58a6ff" stroke-width="1.6"/>
+  <text x="67" y="629" class="t" font-size="10" fill="#8b949e">同步请求 / 核心数据流</text>
+  <line x1="204" y1="626" x2="230" y2="626" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <text x="237" y="629" class="t" font-size="10" fill="#8b949e">可选组件 / 异步同步</text>
+  <line x1="364" y1="626" x2="390" y2="626" stroke="#3fb984" stroke-width="1.6"/>
+  <text x="397" y="629" class="t" font-size="10" fill="#8b949e">Agent 流式交互与受控直写</text>
+  <text x="1170" y="629" class="t" font-size="10" fill="#8b949e" text-anchor="end">图例：虚线框表示按需启用的可选组件</text>
+</svg>
